@@ -1,0 +1,68 @@
+{
+  "method": "stream_q_2026",
+  "method_source": "mohmdelsayed/streaming-drl@2026: stream_q.py, stream_q_minatar.py, stream_q_atari.py (argparse defaults)",
+  "agent": "stream_q",
+  "agent_cfg": {
+    "act_first": true,
+    "trace_cut": "after",
+    "gamma": 0.99,
+    "lamda": 0.8,
+    "optimizer": "streaming_v3",
+    "optimizer_kwargs": {
+      "lr": 0.0003,
+      "outer": {
+        "beta": 0.99995
+      }
+    },
+    "init": "sparse_2026",
+    "sparsity": 0.95,
+    "layer_norm": true,
+    "activation": "leaky_relu",
+    "epsilon_start": 1.0,
+    "epsilon_end": 0.01,
+    "exploration_fraction": 0.2,
+    "normalize_obs": true,
+    "reward_scaling": "2026",
+    "bootstrap_on_truncation": true,
+    "arch": "mlp",
+    "hidden": [
+      128,
+      128
+    ],
+    "total_steps": 30000,
+    "x64": false
+  },
+  "env_id": "CartPole-v1",
+  "suite": "classic",
+  "env_kwargs": {
+    "max_episode_steps": 1000
+  },
+  "env_spec": {
+    "obs_shape": [
+      4
+    ],
+    "action_kind": "discrete",
+    "n_actions": 2,
+    "action_dim": 0,
+    "time_limit": 1000,
+    "action_low": [],
+    "action_high": [],
+    "suite": "classic",
+    "env_id": "CartPole-v1"
+  },
+  "seeds": [
+    1
+  ],
+  "total_steps": 30000,
+  "overrides": [],
+  "provenance": {
+    "git_commit": null,
+    "host": "swarmh1001",
+    "python": "3.12.14",
+    "platform": "Linux-4.18.0-553.71.1.el8_10.x86_64-x86_64-with-glibc2.28",
+    "jax": "0.6.2",
+    "slurm_job": "2579560",
+    "slurm_array_task": "1",
+    "started": "2026-12-12T11:27:33"
+  }
+}

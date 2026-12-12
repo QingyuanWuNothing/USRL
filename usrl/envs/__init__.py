@@ -1,4 +1,7 @@
-"""Environment construction for all suites, plus seed-vectorized stepping.
+"""Suite inference and reference Gymnasium/DM Control environment adapters.
+
+Training uses the functional environments in device.py and the explicitly
+selected ALE pool in envpool_atari.py.
 
 Env ids:
 
@@ -22,6 +25,7 @@ import gymnasium as gym
 import numpy as np
 
 from ..core.agent import EnvSpec
+from ..tasks import BACKEND_SUITES
 
 MUJOCO_IDS = {
     "Ant", "HalfCheetah", "Hopper", "Humanoid", "HumanoidStandup", "InvertedDoublePendulum",
@@ -30,6 +34,9 @@ MUJOCO_IDS = {
 
 
 def infer_suite(env_id: str) -> str:
+    prefix = env_id.partition("/")[0]
+    if prefix in BACKEND_SUITES:
+        return BACKEND_SUITES[prefix]
     if env_id.startswith("dmc:"):
         return "dmc"
     if env_id.startswith("MinAtar/"):

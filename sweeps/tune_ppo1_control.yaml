@@ -2,7 +2,7 @@
 # (2 defaults + 28 random) x 3 runs x 2M steps on the 50 control tasks.
 name: tune_ppo1_control
 methods: [ppo1]
-envs: [configs/suites/mujoco10.yaml, configs/suites/dmc40.yaml]
+envs: [configs/suites/gpu_mujoco.yaml, configs/suites/gpu_dmc.yaml]
 seeds: 0-2
 seeds_per_job: 3
 total_steps: 2000000

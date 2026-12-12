@@ -1,7 +1,7 @@
 # Stream-X 2024 recipe (ObGD, arXiv v1/v2) on MinAtar and MuJoCo.
 name: replicate_2024_minatar_mujoco
 methods: [stream_q_2024, stream_ac_2024]
-envs: [configs/suites/minatar5.yaml, configs/suites/mujoco10.yaml]
+envs: [configs/suites/gpu_minatar.yaml, configs/suites/gpu_mujoco.yaml]
 seeds: 0-29
 seeds_per_job: 10
 checkpoint_interval: 500000

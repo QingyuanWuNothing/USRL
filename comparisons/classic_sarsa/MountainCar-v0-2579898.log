@@ -1,0 +1,49 @@
+Running SLURM prolog script on swarmh1002
+===============================================================================
+Job started on Sat Dec 12 13:19:05 GMT 2026
+Job ID          : 2579898
+Job name        : iridisx.sbatch
+WorkDir         : /iridisfs/home/qw3n26/USRL
+Command         : /iridisfs/home/qw3n26/USRL/tools/iridisx.sbatch
+Partition       : swarm_h100
+Num hosts       : 1
+Num cores       : 2
+Num of tasks    : 1
+Hosts allocated : swarmh1002
+Job Output Follows ...
+===============================================================================
+Slurm job 2579898 on swarmh1002, CUDA_VISIBLE_DEVICES=0
+name, memory.total [MiB], driver_version
+NVIDIA H100 80GB HBM3, 81559 MiB, 595.71.05
+NVIDIA H100 80GB HBM3
+MountainCar-v0 official [0] 41.29431967251003
+MountainCar-v0 scalar [0] 7.229549551382661
+MountainCar-v0 official [1] 38.466547602787614
+MountainCar-v0 scalar [1] 7.074421688914299
+MountainCar-v0 official [2] 38.77778824046254
+MountainCar-v0 scalar [2] 7.03379469178617
+MountainCar-v0 official [3] 38.86400539055467
+MountainCar-v0 scalar [3] 7.040232367813587
+MountainCar-v0 official [4] 38.66215086914599
+MountainCar-v0 scalar [4] 7.04276504740119
+MountainCar-v0 vmap [0, 1, 2, 3, 4] 18.341079572215676
+60 checkpoints; 60 distinct frozen policies evaluated
+==============================================================================
+Running epilogue script on swarmh1002.
+
+Submit time  : 2026-12-12T13:16:10
+Start time   : 2026-12-12T13:19:04
+End time     : 2026-12-12T13:25:32
+Elapsed time : 00:06:28 (Timelimit=00:15:00)
+
+Job ID: 2579898
+Cluster: iridis_x
+User/Group: qw3n26/fp
+State: COMPLETED (exit code 0)
+Nodes: 1
+Cores per node: 2
+CPU Utilized: 00:06:52
+CPU Efficiency: 53.09% of 00:12:56 core-walltime
+Job Wall-clock time: 00:06:28
+Memory Utilized: 990.85 MB
+Memory Efficiency: 2.02% of 48.00 GB (48.00 GB/node)

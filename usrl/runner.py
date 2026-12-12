@@ -3,7 +3,7 @@
 One run = one (method preset, environment) pair with K seeds.  Every seed is
 an independent learner with its own environment, parameters, optimizer state
 and normalizer statistics; seeds are batched only for throughput (the agent
-functions are ``vmap``-ed and ``jit``-ed, one device call per environment step).
+and environment transitions run in seed-vectorized, JIT-compiled GPU scans).
 
 Usage::
 
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from importlib.metadata import version
 import os
 import pickle
 import platform
@@ -72,10 +73,12 @@ def run(
 ):
     from .config import apply_overrides, load_preset, resolve
     from .envs import infer_suite
+    from .tasks import canonical_id, source_id
 
     preset = load_preset(method)
+    env_id = canonical_id(env_id)
     suite = suite or infer_suite(env_id)
-    resolved = resolve(preset, suite, env_id)
+    resolved = resolve(preset, suite, source_id(env_id))
     resolved = apply_overrides(
         {"agent": resolved["agent_cfg"], "env": resolved["env_kwargs"], "total_steps": resolved["total_steps"], "x64": resolved["x64"]},
         overrides or [],
@@ -85,23 +88,62 @@ def run(
 
     import jax
 
-    if x64:
-        jax.config.update("jax_enable_x64", True)
-    import jax.numpy as jnp
-
+    from .envs.device import make_device_env
+    from .envs.envpool_atari import EnvPoolAtari
     from .agents import make_agent
-    from .core.agent import tree_select
-    from .envs import VecEnv
 
-    vec = VecEnv(env_id, seeds, suite, num_workers, **resolved["env"])
-    agent_cfg = dict(resolved["agent"], total_steps=total_steps, x64=x64)
-    agent = make_agent(resolved["agent_name"], agent_cfg, vec.spec)
+    if not seeds or len(set(seeds)) != len(seeds):
+        raise ValueError("seeds must be nonempty and unique")
+    if total_steps < 1 or log_interval < 1 or (checkpoint_interval is not None and checkpoint_interval < 1):
+        raise ValueError("training and logging intervals must be positive")
+    try:
+        gpu = jax.devices("gpu")[0]
+    except (RuntimeError, IndexError) as exc:
+        raise RuntimeError("USRL training requires a JAX GPU backend. Allocate a GPU and install CUDA-enabled JAX.") from exc
+    # Respect an explicit cache directory or a benchmark that disables caching.
+    if not jax.config.jax_compilation_cache_dir:
+        cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home()/".cache"))/"usrl"/"jax"
+        jax.config.update("jax_compilation_cache_dir", str(cache))
+    with jax.default_device(gpu), jax.experimental.enable_x64(x64):
+        if env_id.startswith("EnvPool/"):
+            if suite != "atari":
+                raise ValueError("EnvPool/ IDs require the Atari suite")
+            try:
+                jax.devices("cpu")
+            except RuntimeError as exc:
+                raise RuntimeError("EnvPool ALE requires both CUDA and CPU to be visible to JAX. "
+                                   "Use JAX_PLATFORMS=cuda,cpu.") from exc
+            env = EnvPoolAtari(env_id, seeds, resolved["env"].get("max_episode_steps"), num_workers)
+            env.record_actions = bool(checkpoint_interval)
+        else:
+            env = make_device_env(env_id, suite, **resolved["env"])
+        try:
+            agent_cfg = dict(resolved["agent"], total_steps=total_steps, x64=x64)
+            agent = make_agent(resolved["agent_name"], agent_cfg, env.spec)
+            return _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name, resolved,
+                          overrides, resume, verbose, log_interval, checkpoint_interval, gpu)
+        finally:
+            if isinstance(env, EnvPoolAtari):
+                env.pool.close()
 
+
+def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name, resolved, overrides,
+           resume, verbose, log_interval, checkpoint_interval, gpu):
+    import jax
+    import jax.numpy as jnp
+    from .device_loop import kernels
+    from .envs.envpool_atari import EnvPoolAtari
+
+    suite, env_id = env.spec.suite, env.spec.env_id
     if run_name is None:
         run_name = f"seeds_{min(seeds)}-{max(seeds)}" if len(seeds) > 1 else f"seed_{seeds[0]}"
     out = Path(out_dir) / preset["name"] / _safe(env_id) / run_name
     out.mkdir(parents=True, exist_ok=True)
 
+    backend = env_id.split("/")[0]
+    package = {"JAX": "jax", "Gymnax": "gymnax", "Brax": "brax", "Playground": "playground",
+               "BSuite": "gymnax", "Craftax": "craftax", "Navix": "navix", "Kinetix": "kinetix-env",
+               "JAXtari": "jaxtari", "EnvPool": "envpool"}[backend]
     config = {
         "method": preset["name"],
         "method_source": preset.get("source"),
@@ -109,8 +151,14 @@ def run(
         "agent_cfg": agent_cfg,
         "env_id": env_id,
         "suite": suite,
+        "environment_backend": backend,
+        "environment_backend_version": version(package),
+        "device": gpu.device_kind,
+        "environment_device": "cpu" if isinstance(env, EnvPoolAtari) else "gpu",
+        "scan_length": 250,
+        "environment_options": env.pool.config if isinstance(env, EnvPoolAtari) else resolved["env"],
         "env_kwargs": resolved["env"],
-        "env_spec": {k: (list(v) if isinstance(v, tuple) else v) for k, v in vec.spec.__dict__.items()},
+        "env_spec": {k: (list(v) if isinstance(v, tuple) else v) for k, v in env.spec.__dict__.items()},
         "seeds": list(seeds),
         "total_steps": total_steps,
         "overrides": overrides or [],
@@ -125,102 +173,25 @@ def run(
             "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
         },
     }
+    checkpoint = out / "checkpoint.pkl"
+    start_t, acc_n = 0, 0
+    episodes, diag_rows, diverged = [], [], {}
+    acc = None
+    initialize, block, finite_per_seed = kernels(agent, env)
+    signature = {k: config[k] for k in ("method", "agent", "agent_cfg", "env_id", "environment_backend_version", "env_kwargs", "seeds")}
+    if resume and checkpoint.exists():
+        with checkpoint.open("rb") as f:
+            saved = pickle.load(f)
+        if saved.get("signature") != signature:
+            raise ValueError("Checkpoint belongs to a different training configuration or environment backend")
+        if isinstance(env, EnvPoolAtari):
+            env.restore(saved["envpool_actions"], saved["t"])
+        carry, acc = jax.device_put((saved["carry"], saved["acc"]), gpu)
+        start_t, acc_n = saved["t"], saved["acc_n"]
+        episodes, diag_rows, diverged = saved["episodes"], saved["diagnostics"], saved["diverged"]
+    else:
+        carry = initialize(jnp.asarray(seeds, dtype=jnp.uint32))
     _atomic_write(out / "config.json", json.dumps(config, indent=2, default=str))
-
-    # ---------------- jitted, seed-vectorized agent functions -----------------
-    carry = bool(agent.carry_action_across_reset)
-
-    def _step(state, s, a, raw_s2, r, term, trunc, key):
-        state, s2, r = agent.observe(state, raw_s2, r, term, trunc)
-        state, a2, info = agent.update(state, s, a, r, s2, term, trunc, key)
-        return state, s2, a2, info
-
-    def _step_reset(state, s, a, raw_s2, r, term, trunc, raw_reset, key):
-        k1, k2 = jax.random.split(key)
-        state, s2, a2, info = _step(state, s, a, raw_s2, r, term, trunc, k1)
-        done = jnp.logical_or(term, trunc)
-        st_r, s_r = agent.reset_obs(state, raw_reset)
-        if carry:
-            a_r = a2
-        else:
-            st_r, a_r = agent.act(st_r, s_r, k2)
-        return tree_select(done, st_r, state), jnp.where(done, s_r, s2), jnp.where(done, a_r, a2), info
-
-    def _acc(acc, info):
-        return jax.tree_util.tree_map(lambda x, y: x + y.astype(jnp.float32), acc, info)
-
-    def step_noreset(state, s, a, raw_s2, r, term, trunc, keys, t, acc):
-        k = jax.vmap(jax.random.fold_in, (0, None))(keys, t)
-        state, s2, a2, info = jax.vmap(_step)(state, s, a, raw_s2, r, term, trunc, k)
-        return state, s2, a2, _acc(acc, info)
-
-    def step_reset(state, s, a, raw_s2, r, term, trunc, raw_reset, keys, t, acc):
-        k = jax.vmap(jax.random.fold_in, (0, None))(keys, t)
-        state, s, a, info = jax.vmap(_step_reset)(state, s, a, raw_s2, r, term, trunc, raw_reset, k)
-        return state, s, a, _acc(acc, info)
-
-    step_noreset = jax.jit(step_noreset, donate_argnums=(0,))
-    step_reset = jax.jit(step_reset, donate_argnums=(0,))
-
-    def _first(state, raw, key):
-        state, s = agent.reset_obs(state, raw)
-        state, a = agent.act(state, s, key)
-        return state, s, a
-
-    first = jax.jit(jax.vmap(_first))
-
-    def _finite(st):
-        leaves = [x for x in jax.tree_util.tree_leaves(st) if jnp.issubdtype(x.dtype, jnp.floating)]
-        return jnp.all(jnp.stack([jnp.all(jnp.isfinite(x)) for x in leaves])) if leaves else jnp.asarray(True)
-
-    finite_per_seed = jax.jit(jax.vmap(_finite))
-    discrete = vec.spec.action_kind == "discrete"
-    diverged: dict[int, int] = {}
-
-    def host_actions(a, t):
-        """Actions for the environments; a non-finite action marks its seed diverged
-        and is replaced (zeros / action 0) so the simulator keeps running."""
-        a = np.array(a)
-        if discrete:
-            bad = (a < 0) | (a >= vec.spec.n_actions)
-            a = np.where(bad, 0, a)
-        else:
-            bad = ~np.isfinite(a.reshape(len(seeds), -1)).all(axis=1)
-            a[bad] = 0.0
-        for i in np.flatnonzero(bad):
-            diverged.setdefault(int(seeds[i]), t)
-        return a
-
-    seed_keys = jnp.stack([jax.random.PRNGKey(s) for s in seeds])
-    init_keys, run_keys, first_keys = (jnp.stack(k) for k in zip(*[jax.random.split(k, 3) for k in seed_keys]))
-
-    start_t = 0
-    episodes: list[tuple[int, int, float, int]] = []
-    diag_rows: list[dict] = []
-    ckpt_path = out / "checkpoint.pkl"
-    state = jax.jit(jax.vmap(agent.init))(init_keys)
-    if resume and ckpt_path.exists():
-        with open(ckpt_path, "rb") as f:
-            ck = pickle.load(f)
-        treedef = jax.tree_util.tree_structure(state)
-        if treedef.num_leaves != len(ck["leaves"]):
-            raise RuntimeError(f"checkpoint {ckpt_path} does not match the agent's state structure")
-        state = jax.tree_util.tree_unflatten(treedef, [jnp.asarray(x) for x in ck["leaves"]])
-        start_t, episodes, diag_rows = ck["t"], ck["episodes"], ck["diagnostics"]
-        diverged.update({int(k): int(v) for k, v in ck.get("diverged", {}).items()})
-        if verbose:
-            print(f"[usrl] resumed from step {start_t} (environments restart from fresh episodes)")
-
-    raw = vec.reset_all()
-    state, s, a = first(state, jnp.asarray(raw), jax.vmap(jax.random.fold_in, (0, None))(first_keys, start_t))
-
-    # diagnostics accumulator with the right structure
-    probe = jax.eval_shape(
-        lambda st, s_, a_: jax.vmap(_step)(st, s_, a_, jnp.asarray(raw), jnp.zeros(len(seeds)), jnp.zeros(len(seeds), bool), jnp.zeros(len(seeds), bool), run_keys)[3],
-        state, s, a,
-    )
-    zero_acc = jax.tree_util.tree_map(lambda x: jnp.zeros(x.shape, jnp.float32), probe)
-    acc, acc_n = zero_acc, 0
 
     def flush(t, final=False):
         import pandas as pd
@@ -230,60 +201,64 @@ def run(
             pd.DataFrame(diag_rows).to_csv(out / "diagnostics.csv", index=False)
         _atomic_write(out / "status.json", json.dumps({"step": t, "total_steps": total_steps, "finished": final, "diverged": {str(k): v for k, v in sorted(diverged.items())}, "updated": time.strftime("%Y-%m-%dT%H:%M:%S")}))
 
-    def save_ckpt(t):
-        leaves = [np.asarray(x) for x in jax.tree_util.tree_leaves(state)]
-        tmp = ckpt_path.with_suffix(".tmp")
-        with open(tmp, "wb") as f:
-            pickle.dump({"leaves": leaves, "t": t, "episodes": episodes, "diagnostics": diag_rows, "diverged": diverged}, f)
-        os.replace(tmp, ckpt_path)
-
-    t0, t_last = time.time(), start_t
-    for t in range(start_t + 1, total_steps + 1):
-        raw_s2, r, term, trunc, eps = vec.step(host_actions(a, t))
-        for i, ep in enumerate(eps):
-            if ep is not None:
-                episodes.append((seeds[i], t, ep[0], ep[1]))
-        done = term | trunc
-        if done.any():
-            raw_reset = vec.reset_some(done, raw_s2)
-            state, s, a, acc = step_reset(state, s, a, raw_s2, r, term, trunc, raw_reset, run_keys, t, acc)
-        else:
-            state, s, a, acc = step_noreset(state, s, a, raw_s2, r, term, trunc, run_keys, t, acc)
-        acc_n += 1
-
+    t = start_t
+    last_time, last_step = time.perf_counter(), t
+    while t < total_steps:
+        end = min(total_steps, (t // log_interval + 1) * log_interval)
+        if checkpoint_interval:
+            end = min(end, (t // checkpoint_interval + 1) * checkpoint_interval)
+        events = []
+        first_step = t + 1
+        while t < end:
+            length = min(250, end - t)
+            carry, result, sums = block(carry, jnp.int32(t), length)
+            acc = sums if acc is None else jax.tree_util.tree_map(jnp.add, acc, sums)
+            acc_n += length
+            events.append(result)
+            t += length
+        done, scores, ages, invalid = jax.device_get(
+            jax.tree_util.tree_map(lambda *xs: jnp.concatenate(xs), *events))
+        for offset, lane in zip(*np.nonzero(done)):
+            episodes.append((seeds[lane], first_step+int(offset), float(scores[offset,lane]), int(ages[offset,lane])))
+        for offset, lane in zip(*np.nonzero(invalid)):
+            diverged.setdefault(seeds[lane], first_step+int(offset))
         if t % log_interval == 0 or t == total_steps:
-            for i in np.flatnonzero(~np.asarray(finite_per_seed(state))):
-                diverged.setdefault(int(seeds[i]), t)
-            host = jax.tree_util.tree_map(lambda x: np.asarray(x) / max(acc_n, 1), acc)
+            for lane in np.flatnonzero(~np.asarray(finite_per_seed(carry[0]))):
+                diverged.setdefault(seeds[lane], t)
+            means = jax.device_get(jax.tree_util.tree_map(lambda x: x / acc_n, acc))
             for i, seed in enumerate(seeds):
-                diag_rows.append({"step": t, "seed": seed, **{k: float(v[i]) for k, v in host.items()}})
-            acc, acc_n = zero_acc, 0
+                diag_rows.append({"step": t, "seed": seed, **{k: float(v[i]) for k,v in means.items()}})
+            acc, acc_n = None, 0
             flush(t)
             if verbose:
-                now = time.time()
-                sps = (t - t_last) / max(now - t0, 1e-9)
-                recent = [e[2] for e in episodes[-10 * len(seeds):]]
-                msg = f"mean return (last {len(recent)} eps) {np.mean(recent):.2f}" if recent else "no episodes yet"
-                print(f"[usrl] {preset['name']} {env_id} step {t}/{total_steps}  {sps:.0f} steps/s (x{len(seeds)} seeds)  {msg}", flush=True)
-                t0, t_last = now, t
+                now = time.perf_counter()
+                rate = (t - last_step) / max(now - last_time, 1e-9)
+                recent = [episode[2] for episode in episodes[-10 * len(seeds):]]
+                summary = f"mean recent return {np.mean(recent):.2f}" if recent else "no episodes yet"
+                print(f"[usrl] {preset['name']} {env_id} step {t}/{total_steps} "
+                      f"{rate:.0f} steps/s per seed ({len(seeds)} seeds), {summary}", flush=True)
+                last_time, last_step = now, t
         if checkpoint_interval and t % checkpoint_interval == 0:
-            save_ckpt(t)
-
+            tmp = checkpoint.with_suffix(".tmp")
+            with tmp.open("wb") as f:
+                pickle.dump(dict(signature=signature, carry=jax.device_get(carry), acc=jax.device_get(acc),
+                                 acc_n=acc_n, t=t, episodes=episodes, diagnostics=diag_rows, diverged=diverged,
+                                 envpool_actions=bytes(env.history) if isinstance(env, EnvPoolAtari) else None), f)
+            os.replace(tmp, checkpoint)
     flush(total_steps, final=True)
-    vec.close()
     return out
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description="Run a streaming RL method on one environment with several seeds.")
     p.add_argument("--method", required=True, help="preset name in configs/methods or a YAML path")
-    p.add_argument("--env", required=True, help="environment id, e.g. MinAtar/Breakout-v1, HalfCheetah-v4, dmc:dog-run")
-    p.add_argument("--suite", default=None, help="override suite inference (classic|mujoco|dmc|minatar|atari)")
+    p.add_argument("--env", required=True, help="environment ID, e.g. JAX/CartPole-v1, Playground/WalkerWalk or EnvPool/Pong-v5")
+    p.add_argument("--suite", default=None, help="override the suite inferred from the environment ID")
     p.add_argument("--seeds", default="0", help="e.g. 0-29 or 0,1,2")
     p.add_argument("--total-steps", type=float, default=None)
     p.add_argument("--out", default="results")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="override, e.g. agent.lamda=0.9 or env.max_episode_steps=1000")
-    p.add_argument("--num-workers", type=int, default=0, help="environment worker processes (0 = in-process)")
+    p.add_argument("--num-workers", type=int, default=0, help="number of CPU threads for EnvPool ALE; GPU-native environments run on device")
     p.add_argument("--log-interval", type=int, default=10_000)
     p.add_argument("--checkpoint-interval", type=int, default=None)
     p.add_argument("--run-name", default=None)

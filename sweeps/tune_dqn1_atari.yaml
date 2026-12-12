@@ -2,7 +2,7 @@
 # (2 defaults + 28 random) x 3 runs x 3.125M agent steps (12.5M frames) on 58 games.
 name: tune_dqn1_atari
 methods: [dqn1]
-envs: configs/suites/atari58.yaml
+envs: configs/suites/envpool_atari58.yaml
 seeds: 0-2
 seeds_per_job: 1
 total_steps: 3125000

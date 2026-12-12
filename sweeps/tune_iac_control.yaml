@@ -2,7 +2,7 @@
 # (step sizes 1e-4, lambda 0) + 29 random configurations x 3 runs x 2M steps.
 name: tune_iac_control
 methods: [iac]
-envs: [configs/suites/mujoco10.yaml, configs/suites/dmc40.yaml]
+envs: [configs/suites/gpu_mujoco.yaml, configs/suites/gpu_dmc.yaml]
 seeds: 0-2
 seeds_per_job: 3
 total_steps: 2000000

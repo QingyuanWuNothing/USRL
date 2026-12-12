@@ -1,0 +1,5 @@
+suite: bsuite
+envs:
+- BSuite/Catch-bsuite
+- BSuite/DiscountingChain-bsuite
+- BSuite/DeepSea-bsuite

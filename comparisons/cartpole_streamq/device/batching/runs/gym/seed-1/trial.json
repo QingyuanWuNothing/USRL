@@ -1,0 +1,1 @@
+{"seed": 1, "side": "usrl", "steps": 30000, "version": "0.6.2", "device": "NVIDIA H100 80GB HBM3", "gymnasium": "1.2.3", "numpy": "1.26.4", "nonfinite": [], "weights_sha256": "03ebe0c235b7f30c9d6d745e29c5246b85cb000dfdadab803916010980b502b8"}

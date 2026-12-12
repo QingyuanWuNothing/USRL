@@ -216,7 +216,7 @@ def test_expand_search_and_env_overrides(tmp_path):
     jobs = expand(sweep)
     assert len(jobs) == 6
     assert jobs[0]["run_name"] == "cfg00__seeds_0-1" and jobs[0]["overrides"] == ["agent.lr=0.001", "agent.adam_b1=0.9"]
-    assert all("agent.lr=0.001" not in j["overrides"] for j in jobs if j["env"] == "Acrobot-v1")
+    assert all("agent.lr=0.001" not in j["overrides"] for j in jobs if j["env"] == "JAX/Acrobot-v1")
 
 
 def test_select_best_config_and_divergence():
@@ -243,7 +243,7 @@ def test_diverged_runs_get_random_score():
     assert a[1] == 0.0 and a[0] > 0.0
 
 
-def test_runner_records_divergence(tmp_path):
+def test_runner_records_divergence(tmp_path, gpu):
     from usrl.runner import run
 
     out = run("dqn1", "CartPole-v1", [0, 1], total_steps=300, out_dir=str(tmp_path), log_interval=100,

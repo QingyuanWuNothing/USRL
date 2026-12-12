@@ -3,7 +3,7 @@
 # Then:  usrl-analyze results_tuning --select-best results_tuning/best_configs.yaml
 name: tune_sac1_control
 methods: [sac1]
-envs: [configs/suites/mujoco10.yaml, configs/suites/dmc40.yaml]
+envs: [configs/suites/gpu_mujoco.yaml, configs/suites/gpu_dmc.yaml]
 seeds: 0-2
 seeds_per_job: 3
 total_steps: 2000000

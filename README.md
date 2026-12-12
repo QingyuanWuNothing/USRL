@@ -27,10 +27,10 @@ The literature survey that motivates this lives in
 
 ## Install
 
-Requires Python 3.10–3.12. `dm_control`'s `labmaze` has no wheel for 3.13.
+Use Python 3.12 for all backends (EnvPool 1.2.9 requires 3.12). The classic-control runner also supports Python 3.10–3.11.
 
 ```bash
-uv venv --python 3.11 .venv
+uv venv --python 3.12 .venv
 ```
 
 ```bash
@@ -38,10 +38,26 @@ source .venv/bin/activate
 ```
 
 ```bash
-uv pip install -e ".[all,dev]" matplotlib
+uv pip install -e ".[gpu,all,dev]" matplotlib
 ```
 
 On headless machines `MUJOCO_GL=disable` is set automatically for DM Control.
+
+## GPU training environments
+
+The training CLI and Slurm sweeps require a JAX GPU. With the GPU-native backends, each independent learner runs its environment, action selection, update and reset inside blocks of up to 250 steps. Episode records and diagnostics are transferred at log/checkpoint boundaries. Checkpoints include simulator state, RNGs and pending diagnostic sums. JAX uses a persistent compilation cache; set `JAX_COMPILATION_CACHE_DIR` to a writable location with sufficient quota, or `JAX_ENABLE_COMPILATION_CACHE=false` for cold timing.
+
+| Suite | Example training ID | Listed tasks |
+|---|---|---:|
+| Classic control | `JAX/CartPole-v1` | 3 |
+| Gymnax MinAtar | `Gymnax/Breakout-MinAtar` | 5 |
+| Brax | `Brax/halfcheetah` | 10 |
+| MuJoCo Playground | `Playground/WalkerWalk` | 25 |
+| JAXtari pixels | `JAXtari/pong` | 39 |
+
+Use the task lists in `configs/suites/gpu_*.yaml`. The GPU lists cover the intersection of the historical benchmark tasks and these backends. Training accepts mapped historical IDs and records the canonical GPU task name in the output path and configuration. Gymnax, Brax, Playground and JAXtari have their own dynamics, rewards, observations or episode boundaries. Compute random-policy anchors on the same backend. The three classic environments use JAX random resets. JAXtari uses 4 stacked grayscale 84×84 frames and full-game boundaries. Install its sprite pack once before submitting headless jobs; the upstream installer offers alternative sprites. Historical agent-only checkpoints lack environment state and require a separate new run.
+
+For ALE reference experiments, select `EnvPool/Pong-v5` or `configs/suites/envpool_atari58.yaml`. This path runs a synchronous CPU C++ pool with per-lane seeds and a GPU learner. Keep both JAX platforms visible (`JAX_PLATFORMS=cuda,cpu` when explicitly configured). USRL batches actions through an ordered JAX host callback and explicitly resets only finished lanes after the learner receives the final observation. The ALE profile uses minimal actions, four-frame skip, four grayscale 84×84 frames, area resizing, full-game episode boundaries, raw rewards and zero sticky-action probability. Match these settings on the official side for comparisons. Checkpoints store one action byte per seed per transition and reconstruct the pool by deterministic replay when resuming; long runs can take appreciable time to resume. EnvPool is a separate task family for reporting and normalization. The historical 58-game replication sweep now uses EnvPool; `sweeps/jaxtari_2026.yaml` selects the 39 GPU remakes.
 
 ## Quick start
 
@@ -78,46 +94,115 @@ experiments, replication matrix, decision log). It is published as a private
 Claude artifact; paste the `usrl-status` JSON into its *Import status*
 panel to refresh sweep progress and the replication matrix.
 
+### Official implementation comparisons on IRIDIS X
+
+The following upstream revisions contain the author implementations corresponding to 11 USRL presets.
+Match the task and entry point as well as the method. USRL also supports tasks beyond the upstream scripts.
+
+| USRL preset | Upstream revision | Upstream implementation |
+|---|---|---|
+| `stream_q_2024`, `stream_sarsa_2024`, `stream_ac_2024` | [Stream-X 2024](https://github.com/mohmdelsayed/streaming-drl/tree/407dca7a8b584c1c20bc649053557f66e270b1e6) | `stream_q*.py`, `stream_sarsa*.py`, `stream_ac*.py` |
+| `stream_q_2026`, `stream_sarsa_2026`, `stream_ac_2026`, `stream_rac_2026` | [Stream-X 2026](https://github.com/mohmdelsayed/streaming-drl/tree/9326fc3e23a401f28087ae2e41b635888740586b) | Same script families plus `stream_rac_continuous.py` |
+| `intentional_q`, `intentional_ac` | [Intentional RL](https://github.com/sharifnassab/Intentional_RL/tree/e86e26fd8613ac212e9a52c3fed8a01d0a31f685) | `intentional_q_minatar.py`, `intentional_q_atari.py`, `intentional_ac.py` |
+| `qrc_lambda` | [Gradient TD](https://github.com/esraaelelimy/gtd_algos/tree/76293dea9b2129d55e08bfb4178618a0a26c2dd8) | `gtd_algos/src/algorithms/qrc.py` and `experiments/gym_exps/qrc_main.py` under the same source root |
+| `avg` | [AVG](https://github.com/gauthamvasan/avg/tree/0746f9327519865568ebe10355222dea1cf9ecbc) | `avg.py` and `incremental_rl/avg_ablation.py` |
+
+The [FSD paper](https://arxiv.org/html/2611.29178v1) links an [author repository](https://github.com/esraaelelimy/ada_traces/tree/11201b68b73be3ed39809ca4f806118c6c489c38).
+At the checked revision its tree contains only a README, license and gitignore, so the four FSD presets still lack an upstream training script.
+For the batch `sac` baseline, the [SAC authors' code](https://github.com/haarnoja/sac) is available and the USRL preset follows [CleanRL's SAC configuration](https://github.com/vwxyzjn/cleanrl/blob/master/cleanrl/sac_continuous_action.py).
+
+Run from `~/USRL` on the IRIDIS X login host. Both launch paths request one NVIDIA H100 80GB HBM3 in
+`swarm_h100` (`gpu:h100swarm:1`, account `ecs`, QoS `ecsgpu`) with 32 GiB of host memory and log the allocated hardware.
+For USRL training the batch script unpacks `usrl-gpu-training-0.7.2.tar.gz` and `usrl-gpu-atari-1.2.9.tar.gz` on node-local storage and checks the JAX CUDA backend. The independent `iridisx-env.tar.gz` is available to historical comparison scripts. The new archives include the JAXtari replacement sprites.
+
+```bash
+tools/iridisx-sweep sweeps/replicate_2026_minatar.yaml           # generate the array scripts
+tools/iridisx-sweep sweeps/replicate_2026_minatar.yaml --submit  # generate and submit
+sbatch tools/iridisx.sbatch /absolute/path/to/official-launcher.sh
+```
+
+An official launcher selects its own pinned dependencies, working directory and CUDA device.
+Verify tensor placement in that launcher. For example, the upstream Stream-X MinAtar Q scripts
+create CPU tensors by default, so a GPU comparison needs a recorded device-placement adaptation.
+For 2026 Atari, also match the upstream float64 setting with `--set x64=true` in USRL.
+
 ## What is in the box
+
+### Method and suite support
+
+Rows use the exact preset names accepted by `usrl-run --method`. ✔ means the preset includes settings for the suite. × means it has no settings for that suite. The matrix describes configuration coverage. GPU training checks are reported separately. JAXtari and the EnvPool ALE reference share the Atari column.
+
+| Method preset | Classic | MinAtar | Atari | MuJoCo | DMC | bsuite | Craftax | Navix | Kinetix |
+|---|---|---|---|---|---|---|---|---|---|
+| `ac_lambda_classic` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
+| `ac_lambda_fsd` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
+| `aq_lambda` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `arc_lambda_fsd` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
+| `avg` | × | × | × | ✔ | ✔ | × | × | × | × |
+| `diff_stream_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
+| `diff_stream_q` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `dqn1` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `iac` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
+| `intentional_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
+| `intentional_q` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `popart_stream_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
+| `popart_stream_q` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `ppo1` | ✔ | × | × | ✔ | ✔ | × | × | × | × |
+| `q_lambda_classic` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `q_lambda_fsd` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `q_learning` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `qrc_lambda` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `qrc_lambda_fsd` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `random` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `s2ac` | × | × | × | ✔ | ✔ | × | × | × | × |
+| `sac` | × | × | × | ✔ | ✔ | × | × | × | × |
+| `sac1` | × | × | × | ✔ | ✔ | × | × | × | × |
+| `sdac` | × | × | × | ✔ | ✔ | × | × | × | × |
+| `stream_ac_2024` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
+| `stream_ac_2026` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `stream_c51_adam` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `stream_dqn_adam` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `stream_q_2024` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `stream_q_2026` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `stream_rac_2026` | × | × | × | ✔ | ✔ | × | × | × | × |
+| `stream_sarsa_2024` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `stream_sarsa_2026` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 
 ### Methods (`configs/methods/`)
 
-| Preset | Algorithm | Source of every default | Suites |
-|---|---|---|---|
-| `stream_q_2026`, `stream_sarsa_2026` | Stream Q(λ) / SARSA(λ), StreamingOptimizer, ERK sparse init 95% | official code, `2026` branch; arXiv v3 | classic, minatar, atari |
-| `stream_ac_2026` | Stream AC(λ), discrete and Gaussian | same | classic, mujoco, dmc, minatar, atari |
-| `stream_rac_2026` | Stream-RAC (streaming SAC-like, no target net) | same | mujoco, dmc |
-| `stream_q_2024`, `stream_sarsa_2024`, `stream_ac_2024` | ObGD (κ=2/3), per-layer sparse init 90%, time feature | official code, `2024` branch; arXiv v1/v2 | classic, mujoco, dmc, minatar, atari |
-| `q_lambda_classic`, `ac_lambda_classic` | Q(λ)/AC(λ) without any Stream-X ingredient (2024 paper's classic baselines) | arXiv 2410.14606 v1 | all |
-| `iac` | **IAC**: AC(λ) by plain SGD, no Stream-X ingredient; default λ=0, step sizes 1e-4 | arXiv v3 App. E.1/E.4 | classic, minatar, atari, mujoco, dmc |
-| `q_learning` | one-step Q-learning by plain SGD, no Stream-X ingredient; default step size 3e-4 | arXiv v3 App. E.1/E.3 | classic, minatar, atari |
-| `dqn1` | **DQN1**: CleanRL DQN, replay 1, batch 1, update every step, hard target copy every 1000 steps; reward-sign clipping and /255 on Atari | arXiv v3 App. E.1/E.3 | classic, minatar, atari |
-| `sac1` | **SAC1**: CleanRL SAC, replay 1, batch 1, twin critics + Polyak targets, auto-entropy, actor lr = 0.3·critic lr | arXiv v3 App. E.1/E.4 | mujoco, dmc |
-| `ppo1` | **PPO1**: CleanRL PPO, rollout 1, 1 minibatch, 1 epoch, 64×64 tanh, gymnasium obs/reward normalization clipped to ±10 | arXiv v3 App. E.1/E.4 | classic, mujoco, dmc |
-| `sac` | CleanRL SAC defaults (replay 1e6, batch 256): the batch reference | CleanRL | mujoco, dmc |
-| `random` | uniform random policy (normalization anchor) | — | all |
+| Preset | Algorithm | Source of every default |
+|---|---|--- |
+| `stream_q_2026`, `stream_sarsa_2026` | Stream Q(λ) / SARSA(λ), StreamingOptimizer, ERK sparse init 95% | official code, `2026` branch; arXiv v3 |
+| `stream_ac_2026` | Stream AC(λ), discrete and Gaussian | same |
+| `stream_rac_2026` | Stream-RAC (streaming SAC-like, no target net) | same |
+| `stream_q_2024`, `stream_sarsa_2024`, `stream_ac_2024` | ObGD (κ=2/3), per-layer sparse init 90%, time feature | official code, `2024` branch; arXiv v1/v2 |
+| `q_lambda_classic`, `ac_lambda_classic` | Q(λ)/AC(λ) without any Stream-X ingredient (2024 paper's classic baselines) | arXiv 2410.14606 v1 |
+| `iac` | **IAC**: AC(λ) by plain SGD, no Stream-X ingredient; default λ=0, step sizes 1e-4 | arXiv v3 App. E.1/E.4 |
+| `q_learning` | one-step Q-learning by plain SGD, no Stream-X ingredient; default step size 3e-4 | arXiv v3 App. E.1/E.3 |
+| `dqn1` | **DQN1**: CleanRL DQN, replay 1, batch 1, update every step, hard target copy every 1000 steps; reward-sign clipping and /255 on Atari | arXiv v3 App. E.1/E.3 |
+| `sac1` | **SAC1**: CleanRL SAC, replay 1, batch 1, twin critics + Polyak targets, auto-entropy, actor lr = 0.3·critic lr | arXiv v3 App. E.1/E.4 |
+| `ppo1` | **PPO1**: CleanRL PPO, rollout 1, 1 minibatch, 1 epoch, 64×64 tanh, gymnasium obs/reward normalization clipped to ±10 | arXiv v3 App. E.1/E.4 |
+| `sac` | CleanRL SAC defaults (replay 1e6, batch 256): the batch reference | CleanRL |
+| `random` | uniform random policy (normalization anchor) | — |
 
 Follow-up streaming methods (implemented and smoke-tested; not yet replicated against
 the papers' curves). "Inferred" choices where a paper leaves details open are listed in
 each preset's header comment.
 
-| Preset | Algorithm | Source of every default | Suites |
-|---|---|---|---|
-| `qrc_lambda` | **QRC(λ)**: Watkins gradient-TD Q(λ) with an h net and TDC correction, SGD (α_q 1e-4, α_h 1e-5), weight regularizer β=1 (`beta_reg: 0` → QC(λ)) | esraaelelimy/gtd_algos; arXiv 2507.09087 | classic, minatar, atari |
-| `q_lambda_fsd`, `qrc_lambda_fsd` | **Q(λ)-FSD / QRC(λ)-FSD**: per-parameter FSD step sizes inside the traces, trace cut before adding an exploratory step, output regularizer | arXiv 2611.29178 Alg. 5/6 (no code) | classic, minatar, atari |
-| `ac_lambda_fsd`, `arc_lambda_fsd` | **AC(λ)-FSD / ARC(λ)-FSD**: FSD actor-critic, untraced EMA entropy bonus; ARC uses a TDRC(λ) critic | arXiv 2611.29178 Alg. 2/4 (no code) | classic, minatar, atari, mujoco, dmc |
-| `intentional_q`, `intentional_ac` | **Intentional updates**: RMSProp-preconditioned trace step with α = η/√(σ̄⟨z,ρz⟩), adaptive δ clipping, actor δ normalization (`intentional` / `intentional_policy` operator presets) | sharifnassab/Intentional_RL; arXiv 2604.19033 | classic, minatar, atari / all five |
-| `aq_lambda` | **AQ(λ)**: Q(λ) with an RMS (decay γλ) of the gradient outside the trace, δ clipped to ±1 (`aq_lambda` operator preset) | "Revisiting Adam for streaming RL" Alg. 1 (no code) | classic, minatar, atari |
-| `stream_dqn_adam`, `stream_c51_adam` | **Streaming DQN / C51**: one-sample Q-learning (SmoothL1 or C51 cross-entropy, 200 atoms) with Adam β=(0.999, 0.999), no replay or target net | same paper, Table 2 | classic, minatar, atari |
-| `avg` | **AVG**: one-sample SAC-like actor-critic, penultimate normalization, σ_δ-scaled TD loss, Adam; per-task hyperparameters (paper Table 6) | gauthamvasan/avg; arXiv 2411.15370 | mujoco, dmc |
-| `s2ac`, `sdac` | **S2AC / SDAC**: single Q critic by ObGD + traces, actor by Adam without traces; S2AC entropy α = α0/σ_r, SDAC target-policy noise | arXiv 2603.08588 Alg. 5/6 (no code) | mujoco, dmc |
-| `diff_stream_q`, `diff_stream_ac` | **Differential Stream Q(λ)/AC(λ)**: reward centering for episodic tasks, learned bias b with terminal uncentered value 0 (`reward_center_eta`, any stream_q/stream_ac preset) | arXiv 2605.04368 (no code) | classic, minatar, atari / all five |
-| `popart_stream_q`, `popart_stream_ac` | **PopArt Stream Q(λ)/AC(λ)**: the Differential paper's baseline; PopArt-normalized Q/V head (output-preserving rescale of the head and its trace), no reward scaling, β = 3e-4 inferred (`popart_beta`, any stream_q/stream_ac preset) | arXiv 2605.04368 Sec. 5 (no details; standard PopArt) | classic, minatar, atari / all five |
+| Preset | Algorithm | Source of every default |
+|---|---|--- |
+| `qrc_lambda` | **QRC(λ)**: Watkins gradient-TD Q(λ) with an h net and TDC correction, SGD (α_q 1e-4, α_h 1e-5), weight regularizer β=1 (`beta_reg: 0` → QC(λ)) | esraaelelimy/gtd_algos; arXiv 2507.09087 |
+| `q_lambda_fsd`, `qrc_lambda_fsd` | **Q(λ)-FSD / QRC(λ)-FSD**: per-parameter FSD step sizes inside the traces, trace cut before adding an exploratory step, output regularizer | arXiv 2611.29178 Alg. 5/6 (no code) |
+| `ac_lambda_fsd`, `arc_lambda_fsd` | **AC(λ)-FSD / ARC(λ)-FSD**: FSD actor-critic, untraced EMA entropy bonus; ARC uses a TDRC(λ) critic | arXiv 2611.29178 Alg. 2/4 (no code) |
+| `intentional_q`, `intentional_ac` | **Intentional updates**: RMSProp-preconditioned trace step with α = η/√(σ̄⟨z,ρz⟩), adaptive δ clipping, actor δ normalization (`intentional` / `intentional_policy` operator presets) | sharifnassab/Intentional_RL; arXiv 2604.19033 |
+| `aq_lambda` | **AQ(λ)**: Q(λ) with an RMS (decay γλ) of the gradient outside the trace, δ clipped to ±1 (`aq_lambda` operator preset) | "Revisiting Adam for streaming RL" Alg. 1 (no code) |
+| `stream_dqn_adam`, `stream_c51_adam` | **Streaming DQN / C51**: one-sample Q-learning (SmoothL1 or C51 cross-entropy, 200 atoms) with Adam β=(0.999, 0.999), no replay or target net | same paper, Table 2 |
+| `avg` | **AVG**: one-sample SAC-like actor-critic, penultimate normalization, σ_δ-scaled TD loss, Adam; per-task hyperparameters (paper Table 6) | gauthamvasan/avg; arXiv 2411.15370 |
+| `s2ac`, `sdac` | **S2AC / SDAC**: single Q critic by ObGD + traces, actor by Adam without traces; S2AC entropy α = α0/σ_r, SDAC target-policy noise | arXiv 2603.08588 Alg. 5/6 (no code) |
+| `diff_stream_q`, `diff_stream_ac` | **Differential Stream Q(λ)/AC(λ)**: reward centering for episodic tasks, learned bias b with terminal uncentered value 0 (`reward_center_eta`, any stream_q/stream_ac preset) | arXiv 2605.04368 (no code) |
+| `popart_stream_q`, `popart_stream_ac` | **PopArt Stream Q(λ)/AC(λ)**: the Differential paper's baseline; PopArt-normalized Q/V head (output-preserving rescale of the head and its trace), no reward scaling, β = 3e-4 inferred (`popart_beta`, any stream_q/stream_ac preset) | arXiv 2605.04368 Sec. 5 (no details; standard PopArt) |
 
-Every method declares every suite its action space allows: action-value methods the three
-discrete suites, state-value actor-critics all five, Q-critic actor-critics (`stream_rac_2026`,
-`avg`, `s2ac`, `sdac`) the two continuous ones. Suite blocks marked "not in the paper" in a
-preset use generic, untuned settings.
+Suite blocks marked "not in the paper" use generic, untuned settings.
 
 A suite in a preset may set per-task values under `envs: {<env_id>: {agent: ...}}`
 (used by `avg` and `s2ac`).
@@ -147,7 +232,7 @@ usrl/
     baselines.py       dqn, sac, ppo, random       reference agents outside the framework
   nets.py          MLP / MinAtar CNN / Atari CNN, parameter-free LayerNorm, sparse and orthogonal inits
   normalizers.py   observation normalization and reward scaling (2024, 2026, gymnasium variants)
-  envs/            suite adapters (classic, MuJoCo, DMC, MinAtar, Atari) and the seed-vectorized VecEnv
+  envs/            GPU-native environments, the EnvPool ALE adapter, and reference CPU environments
   runner.py        training loop: vmapped over seeds, one jitted call per env step, checkpoint/resume
   slurm.py         sweep expansion -> Slurm job arrays (or local pool); skips finished jobs
   analysis/        loading, run scores, normalization, IQM/median/mean/PoI with bootstrap CIs, plots
@@ -306,7 +391,7 @@ Known differences:
 No full-scale replication has been run yet. The table below is what to expect
 once it is.
 
-## Throughput and resources (CPU)
+## Historical throughput and resources (CPU reference runner)
 
 Agent update throughput measured on this development container. Environment stepping
 is extra (Atari ≈ 0.7 ms per agent step).
@@ -355,3 +440,31 @@ Vasan & Mahmood, *Streaming Deep Reinforcement Learning Finally Works*
 (github.com/mohmdelsayed/streaming-drl, CC BY-NC 4.0). This repository is an
 independent JAX re-implementation; please cite the original paper when you use
 these presets.
+
+### Additional GPU task suites
+
+The training runner supports the following symbolic or state-based tasks. Each uses
+the upstream JAX transition and a flat observation for the MLP. The manifests in
+`configs/suites/` can be passed as the `envs` field of a sweep.
+
+| Suite manifest | Tasks | 2026 method presets |
+| --- | --- | --- |
+| `gpu_bsuite.yaml` | Catch, DiscountingChain, DeepSea (Gymnax) | Stream Q, SARSA, AC |
+| `gpu_craftax.yaml` | Craftax Classic Symbolic | Stream Q, SARSA, AC |
+| `gpu_navix.yaml` | DoorKey 5×5, full-grid symbolic observation | Stream Q, SARSA, AC |
+| `gpu_kinetix.yaml` | Weak thrust, one-wheel car (continuous actions) | Stream AC |
+
+All four suites also support the `random` preset. The 500,000-step learning presets
+are USRL starting configurations. Install the optional dependency for the selected
+suite alongside CUDA-enabled JAX, e.g. `pip install -e '.[gpu,craftax]'`.
+On an allocated iridisx H100, run for example:
+
+```bash
+tools/iridisx-usrl.sh usrl-run --method stream_q_2026 --env Navix/Navix-DoorKey-5x5-v0 --seeds 0-2
+tools/iridisx-usrl.sh usrl-run --method stream_ac_2026 --env Kinetix/s/h0_weak_thrust --seeds 0-2
+```
+
+Each Kinetix ID loads one fixed upstream level. The separate
+`gpu_kinetix_heldout.yaml` manifest reserves `s/h1_thrust_over_ball` for evaluation.
+A training run on that ID fits a new learner. A transfer score requires applying
+the trained policy with updates disabled.

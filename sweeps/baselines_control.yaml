@@ -3,7 +3,7 @@
 # overrides that distinguish the selected configuration from the other variants.
 name: baselines_control
 methods: [sac1, ppo1, iac]
-envs: [configs/suites/mujoco10.yaml, configs/suites/dmc40.yaml]
+envs: [configs/suites/gpu_mujoco.yaml, configs/suites/gpu_dmc.yaml]
 seeds: 0-29
 seeds_per_job: 10
 env_overrides: results_tuning/best_configs.yaml

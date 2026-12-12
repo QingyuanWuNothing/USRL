@@ -1,0 +1,5 @@
+suite: classic
+envs:
+- JAX/CartPole-v1
+- JAX/Acrobot-v1
+- JAX/MountainCar-v0

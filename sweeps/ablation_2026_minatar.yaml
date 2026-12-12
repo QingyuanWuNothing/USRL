@@ -1,7 +1,7 @@
 # Example ablation: remove one Stream-X ingredient at a time on MinAtar.
 name: ablation_2026_minatar
 methods: [stream_q_2026]
-envs: configs/suites/minatar5.yaml
+envs: configs/suites/gpu_minatar.yaml
 seeds: 0-9
 seeds_per_job: 10
 grid:

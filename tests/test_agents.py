@@ -72,7 +72,7 @@ def test_actor_critic_vmapped_step(name, kind):
     assert np.all(np.isfinite(np.asarray(info["abs_td"])))
 
 
-def test_stream_q_learns_cartpole(tmp_path):
+def test_stream_q_learns_cartpole(tmp_path, gpu):
     from usrl.runner import run
 
     out = run("stream_q_2026", "CartPole-v1", [0, 1], total_steps=15000, out_dir=str(tmp_path), log_interval=5000, verbose=False)

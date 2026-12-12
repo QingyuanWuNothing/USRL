@@ -12,6 +12,10 @@ import pytest
 from usrl.config import REPO_ROOT, load_preset
 
 SMOKE_ENVS = {
+    "bsuite": "BSuite/DeepSea-bsuite",
+    "craftax": "Craftax/Craftax-Classic-Symbolic-v1",
+    "navix": "Navix/Navix-DoorKey-5x5-v0",
+    "kinetix": "Kinetix/s/h0_weak_thrust",
     "classic": "CartPole-v1",
     "mujoco": "Hopper-v4",
     "dmc": "dmc:cartpole-swingup",
@@ -36,7 +40,7 @@ def _cases():
 
 @pytest.mark.smoke
 @pytest.mark.parametrize("method,suite", list(_cases()))
-def test_preset_runs(method, suite, tmp_path):
+def test_preset_runs(method, suite, tmp_path, gpu):
     from usrl.runner import run
 
     out = run(method, SMOKE_ENVS[suite], [0, 1], suite=suite, total_steps=STEPS, out_dir=str(tmp_path),

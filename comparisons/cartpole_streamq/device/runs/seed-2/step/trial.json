@@ -1,0 +1,11 @@
+{
+  "side": "step",
+  "seed": 2,
+  "steps": 30000,
+  "device": "NVIDIA H100 80GB HBM3",
+  "weights_sha256": "789c1262586018732e6b66e49488088d9aef1e3d42ae0d27e3f1021bf5c129fe",
+  "nonfinite": [],
+  "version": "0.6.2",
+  "slurm_job": "2579599",
+  "elapsed": 12.117403915151954
+}

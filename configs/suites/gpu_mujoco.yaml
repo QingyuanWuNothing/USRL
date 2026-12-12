@@ -1,0 +1,12 @@
+suite: mujoco
+envs:
+- Brax/ant
+- Brax/halfcheetah
+- Brax/hopper
+- Brax/humanoid
+- Brax/humanoidstandup
+- Brax/inverted_double_pendulum
+- Brax/inverted_pendulum
+- Brax/pusher
+- Brax/reacher
+- Brax/walker2d

@@ -9,3 +9,11 @@ suites:
   dmc: {total_steps: 100000}
   minatar: {total_steps: 100000}
   atari: {total_steps: 125000}
+  bsuite:
+    total_steps: 100000
+  craftax:
+    total_steps: 100000
+  navix:
+    total_steps: 100000
+  kinetix:
+    total_steps: 100000

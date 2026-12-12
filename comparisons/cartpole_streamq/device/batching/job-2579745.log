@@ -1,0 +1,54 @@
+Running SLURM prolog script on swarmh1002
+===============================================================================
+Job started on Sat Dec 12 12:54:05 GMT 2026
+Job ID          : 2579745
+Job name        : usrl-batching
+WorkDir         : /iridisfs/home/qw3n26/USRL
+Command         : /iridisfs/home/qw3n26/USRL/tools/iridisx.sbatch
+Partition       : swarm_h100
+Num hosts       : 1
+Num cores       : 2
+Num of tasks    : 1
+Hosts allocated : swarmh1002
+Job Output Follows ...
+===============================================================================
+Slurm job 2579745 on swarmh1002, CUDA_VISIBLE_DEVICES=0
+name, memory.total [MiB], driver_version
+NVIDIA H100 80GB HBM3, 81559 MiB, 595.71.05
+NVIDIA H100 80GB HBM3
+runs/scan250/trial-0 6.895820610225201
+runs/scan256/trial-0 8.797217281535268
+runs/scan256/trial-1 8.798390263691545
+runs/scan250/trial-1 6.709788514301181
+runs/scan250/trial-2 6.713900912553072
+runs/scan256/trial-2 8.7822603341192
+runs/scan256/trial-3 8.780761795118451
+runs/scan250/trial-3 6.709201317280531
+runs/scan250/trial-4 6.701421175152063
+runs/scan256/trial-4 8.773311285302043
+runs/vmap/trial-0 17.27291132323444
+runs/serial/trial-0 6.682622544467449
+runs/serial/trial-1 6.724048128351569
+runs/serial/trial-2 6.71148437820375
+runs/serial/trial-3 6.710468431934714
+runs/serial/trial-4 6.766208229586482
+100 checkpoints; 60 distinct frozen policies evaluated
+==============================================================================
+Running epilogue script on swarmh1002.
+
+Submit time  : 2026-12-12T12:53:25
+Start time   : 2026-12-12T12:54:05
+End time     : 2026-12-12T12:59:39
+Elapsed time : 00:05:34 (Timelimit=00:35:00)
+
+Job ID: 2579745
+Cluster: iridis_x
+User/Group: qw3n26/fp
+State: COMPLETED (exit code 0)
+Nodes: 1
+Cores per node: 2
+CPU Utilized: 00:06:50
+CPU Efficiency: 61.38% of 00:11:08 core-walltime
+Job Wall-clock time: 00:05:34
+Memory Utilized: 907.04 MB
+Memory Efficiency: 1.85% of 48.00 GB (48.00 GB/node)

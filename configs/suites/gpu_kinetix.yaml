@@ -1,0 +1,4 @@
+suite: kinetix
+envs:
+- Kinetix/s/h0_weak_thrust
+- Kinetix/s/h2_one_wheel_car

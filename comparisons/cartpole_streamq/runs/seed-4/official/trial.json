@@ -1,0 +1,18 @@
+{
+  "seed": 4,
+  "side": "official",
+  "steps": 30000,
+  "version": "2.7.1+cu126",
+  "device": "NVIDIA H100 80GB HBM3",
+  "gymnasium": "1.2.3",
+  "numpy": "1.26.4",
+  "nonfinite": [],
+  "weights_sha256": "46c6b7efd86ddc96720b2e8ead45029a3c558432896c195354d99f9ca0250dd6",
+  "elapsed": 39.181083623319864,
+  "order": [
+    "official",
+    "usrl"
+  ],
+  "slurm_job": "2579556",
+  "node": "swarmh1001"
+}

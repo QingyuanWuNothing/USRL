@@ -1,0 +1,49 @@
+Running SLURM prolog script on swarmh1001
+===============================================================================
+Job started on Sat Dec 12 13:05:04 GMT 2026
+Job ID          : 2579810
+Job name        : usrl-sarsa
+WorkDir         : /iridisfs/home/qw3n26/USRL
+Command         : /iridisfs/home/qw3n26/USRL/tools/iridisx.sbatch
+Partition       : swarm_h100
+Num hosts       : 1
+Num cores       : 2
+Num of tasks    : 1
+Hosts allocated : swarmh1001
+Job Output Follows ...
+===============================================================================
+Slurm job 2579810 on swarmh1001, CUDA_VISIBLE_DEVICES=0
+name, memory.total [MiB], driver_version
+NVIDIA H100 80GB HBM3, 81559 MiB, 595.71.05
+NVIDIA H100 80GB HBM3
+official [0] 41.46915570832789
+scalar [0] 6.704149022698402
+scalar [1] 6.542100012302399
+official [1] 38.81367647647858
+official [2] 38.95998260565102
+scalar [2] 6.564197653904557
+scalar [3] 6.548405008390546
+official [3] 39.2203760240227
+official [4] 38.908817479386926
+scalar [4] 6.570770340040326
+vmap [0, 1, 2, 3, 4] 16.85675823315978
+60 checkpoints; 60 distinct frozen policies evaluated
+==============================================================================
+Running epilogue script on swarmh1001.
+
+Submit time  : 2026-12-12T13:05:01
+Start time   : 2026-12-12T13:05:04
+End time     : 2026-12-12T13:11:15
+Elapsed time : 00:06:11 (Timelimit=00:25:00)
+
+Job ID: 2579810
+Cluster: iridis_x
+User/Group: qw3n26/fp
+State: COMPLETED (exit code 0)
+Nodes: 1
+Cores per node: 2
+CPU Utilized: 00:06:39
+CPU Efficiency: 53.77% of 00:12:22 core-walltime
+Job Wall-clock time: 00:06:11
+Memory Utilized: 990.62 MB
+Memory Efficiency: 2.02% of 48.00 GB (48.00 GB/node)

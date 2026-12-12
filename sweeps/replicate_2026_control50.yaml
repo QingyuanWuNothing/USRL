@@ -1,8 +1,7 @@
-# Stream-X 2026 Figure 1b protocol, continuous control: 10 MuJoCo + 40 DMC tasks,
-# 5M steps, 30 seeds, one fixed configuration per algorithm.
-name: replicate_2026_control50
+# GPU counterparts for 10 MuJoCo and 25 DM Control benchmark tasks.
+name: gpu_2026_control35
 methods: [stream_ac_2026, stream_rac_2026]
-envs: [configs/suites/mujoco10.yaml, configs/suites/dmc40.yaml]
+envs: [configs/suites/gpu_mujoco.yaml, configs/suites/gpu_dmc.yaml]
 seeds: 0-29
 seeds_per_job: 10
 checkpoint_interval: 500000

@@ -2,7 +2,7 @@
 # with 30 runs x 50M agent steps (200M frames), one seed per single-core job.
 name: baselines_atari
 methods: [dqn1, q_learning]
-envs: configs/suites/atari58.yaml
+envs: configs/suites/envpool_atari58.yaml
 seeds: 0-29
 seeds_per_job: 1
 env_overrides: results_tuning/best_configs.yaml

@@ -1,0 +1,20 @@
+{
+  "elapsed": 16.85675823315978,
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "method": "vmap",
+  "hashes": [
+    "633fc994f7ce17410e2a63ebd65173b9809cde53478a06f994f22293f14b5d4f",
+    "03ebe0c235b7f30c9d6d745e29c5246b85cb000dfdadab803916010980b502b8",
+    "789c1262586018732e6b66e49488088d9aef1e3d42ae0d27e3f1021bf5c129fe",
+    "60c6023195062aa3266e73f1930c4bf50539590e4091eabbbd09d72899fc2f16",
+    "46c6b7efd86ddc96720b2e8ead45029a3c558432896c195354d99f9ca0250dd6"
+  ],
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "job": "2579810"
+}

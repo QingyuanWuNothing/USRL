@@ -1,0 +1,12 @@
+{
+  "elapsed": 6.564197653904557,
+  "seeds": [
+    2
+  ],
+  "method": "scalar",
+  "hashes": [
+    "789c1262586018732e6b66e49488088d9aef1e3d42ae0d27e3f1021bf5c129fe"
+  ],
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "job": "2579810"
+}

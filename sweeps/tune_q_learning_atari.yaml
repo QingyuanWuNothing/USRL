@@ -2,7 +2,7 @@
 # the default (step size 3e-4) + 29 random step sizes x 3 runs x 3.125M agent steps.
 name: tune_q_learning_atari
 methods: [q_learning]
-envs: configs/suites/atari58.yaml
+envs: configs/suites/envpool_atari58.yaml
 seeds: 0-2
 seeds_per_job: 1
 total_steps: 3125000

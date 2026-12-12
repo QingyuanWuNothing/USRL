@@ -1,7 +1,7 @@
 # Random-policy anchors for score normalization on every benchmark task.
 name: random_baselines
 methods: [random]
-envs: [configs/suites/minatar5.yaml, configs/suites/mujoco10.yaml, configs/suites/dmc40.yaml, configs/suites/atari58.yaml, configs/suites/classic3.yaml]
+envs: [configs/suites/gpu_minatar.yaml, configs/suites/gpu_mujoco.yaml, configs/suites/gpu_dmc.yaml, configs/suites/gpu_atari.yaml, configs/suites/envpool_atari58.yaml, configs/suites/gpu_classic.yaml]
 seeds: 0-9
 seeds_per_job: 10
 out: results

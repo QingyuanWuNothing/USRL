@@ -1,0 +1,49 @@
+Running SLURM prolog script on swarmh1002
+===============================================================================
+Job started on Sat Dec 12 13:19:05 GMT 2026
+Job ID          : 2579899
+Job name        : iridisx.sbatch
+WorkDir         : /iridisfs/home/qw3n26/USRL
+Command         : /iridisfs/home/qw3n26/USRL/tools/iridisx.sbatch
+Partition       : swarm_h100
+Num hosts       : 1
+Num cores       : 2
+Num of tasks    : 1
+Hosts allocated : swarmh1002
+Job Output Follows ...
+===============================================================================
+Slurm job 2579899 on swarmh1002, CUDA_VISIBLE_DEVICES=0
+name, memory.total [MiB], driver_version
+NVIDIA H100 80GB HBM3, 81559 MiB, 595.71.05
+NVIDIA H100 80GB HBM3
+Acrobot-v1 official [0] 43.07592616043985
+Acrobot-v1 scalar [0] 7.9358803406357765
+Acrobot-v1 official [1] 40.12122596614063
+Acrobot-v1 scalar [1] 7.937675403431058
+Acrobot-v1 official [2] 40.41234686970711
+Acrobot-v1 scalar [2] 7.874238017946482
+Acrobot-v1 official [3] 40.17241630889475
+Acrobot-v1 scalar [3] 7.848118510097265
+Acrobot-v1 official [4] 40.06375581584871
+Acrobot-v1 scalar [4] 7.921705100685358
+Acrobot-v1 vmap [0, 1, 2, 3, 4] 18.45533486455679
+60 checkpoints; 60 distinct frozen policies evaluated
+==============================================================================
+Running epilogue script on swarmh1002.
+
+Submit time  : 2026-12-12T13:16:10
+Start time   : 2026-12-12T13:19:04
+End time     : 2026-12-12T13:25:51
+Elapsed time : 00:06:47 (Timelimit=00:18:00)
+
+Job ID: 2579899
+Cluster: iridis_x
+User/Group: qw3n26/fp
+State: COMPLETED (exit code 0)
+Nodes: 1
+Cores per node: 2
+CPU Utilized: 00:07:09
+CPU Efficiency: 52.70% of 00:13:34 core-walltime
+Job Wall-clock time: 00:06:47
+Memory Utilized: 987.08 MB
+Memory Efficiency: 2.01% of 48.00 GB (48.00 GB/node)

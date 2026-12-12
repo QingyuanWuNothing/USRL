@@ -55,6 +55,7 @@ import math
 import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -153,11 +154,14 @@ def expand(sweep: dict, strict: bool = True) -> list[dict]:
     per = int(sweep.get("seeds_per_job", len(seeds)))
     groups = [seeds[i : i + per] for i in range(0, len(seeds), per)]
     variants = _variants(sweep)
+    from .tasks import canonical_id, source_id
     per_env = _env_overrides(sweep, strict)
     jobs = []
     for method in sweep["methods"]:
         for env in _envs(sweep["envs"]):
-            env_over = list((per_env.get(method) or {}).get(env, []))
+            env = canonical_id(env)
+            tuned = per_env.get(method) or {}
+            env_over = list(tuned.get(env, tuned.get(source_id(env), [])))
             for tag, v_over in variants:
                 over = list(sweep.get("overrides", [])) + env_over + v_over
                 for g in groups:
@@ -201,30 +205,43 @@ def write_slurm(sweep: dict, jobs: list[dict], sweep_dir: Path) -> Path:
     cmds = [job_command(sweep, j) for j in jobs]
     (sweep_dir / "jobs.txt").write_text("\n".join(cmds) + "\n")
     s = sweep.get("slurm", {}) or {}
-    lines = [
-        "#!/bin/bash",
+    gpu_script = REPO_ROOT / "tools" / "iridisx.sbatch"
+    iridisx = sweep.get("_iridisx", False)
+    lines = ["#!/bin/bash"]
+    if iridisx:
+        lines.extend(line for line in gpu_script.read_text().splitlines()
+                     if line.startswith("#SBATCH") and not line.startswith("#SBATCH --time="))
+    lines += [
         f"#SBATCH --job-name={sweep['name']}",
         f"#SBATCH --array=0-{len(cmds) - 1}%{int(s.get('max_concurrent', 200))}",
         f"#SBATCH --time={s.get('time', '24:00:00')}",
         f"#SBATCH --cpus-per-task={int(s.get('cpus_per_task', 4))}",
-        f"#SBATCH --mem={s.get('mem', '8G')}",
+        *([] if iridisx else [f"#SBATCH --mem={s.get('mem', '8G')}"]),
         f"#SBATCH --output={sweep_dir.resolve()}/logs/%A_%a.out",
     ]
-    if s.get("partition"):
+    if not iridisx and not any(str(flag).startswith(("--gres", "--gpus")) for flag in s.get("extra", [])):
+        lines.append("#SBATCH --gres=gpu:1")
+    if not iridisx and s.get("partition"):
         lines.append(f"#SBATCH --partition={s['partition']}")
-    if s.get("account"):
+    if not iridisx and s.get("account"):
         lines.append(f"#SBATCH --account={s['account']}")
-    lines += [f"#SBATCH {x}" for x in s.get("extra", [])]
+    extra = [f"#SBATCH {x}" for x in s.get("extra", [])]
+    if iridisx:
+        lines[1:1] = extra
+    else:
+        lines.extend(extra)
     lines += [
         "",
         "set -euo pipefail",
         f"cd {REPO_ROOT}",
         "export MUJOCO_GL=disable",
+        *(["export USRL_GPU_TRAINING=1"] if iridisx else []),
         *(['export XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"'] if int(s.get("cpus_per_task", 4)) == 1 else []),
-        *s.get("setup", []),
+        *([] if iridisx else s.get("setup", [])),
         f"CMD=$(sed -n \"$((SLURM_ARRAY_TASK_ID + 1))p\" {sweep_dir.resolve()}/jobs.txt)",
         "echo \"$CMD\"",
-        "eval \"$CMD\"",
+        (f'bash {shlex.quote(str(gpu_script))} {shlex.quote(str(REPO_ROOT / "tools/iridisx-usrl.sh"))} bash -c "$CMD"'
+         if iridisx else 'eval "$CMD"'),
     ]
     path = sweep_dir / "submit.sbatch"
     path.write_text("\n".join(lines) + "\n")
@@ -256,9 +273,13 @@ def main(argv=None):
     p.add_argument("--local", type=int, default=0, metavar="N", help="run jobs on this machine, N at a time")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--include-finished", action="store_true")
+    p.add_argument("--iridisx", action="store_true", help="use the IRIDIS X single-H100 batch environment")
     args = p.parse_args(argv)
+    if args.iridisx and args.local:
+        p.error("--iridisx requires Slurm")
 
     sweep = yaml.safe_load(open(args.sweep))
+    sweep["_iridisx"] = args.iridisx
     sweep.setdefault("name", Path(args.sweep).stem)
     jobs = expand(sweep)
     todo = jobs if args.include_finished else [j for j in jobs if not is_finished(sweep, j)]
@@ -273,13 +294,18 @@ def main(argv=None):
         run_local(sweep, todo, args.local)
         return
     sweep_dir = Path(sweep.get("out", "results")) / "_sweeps" / sweep["name"]
-    path = write_slurm(sweep, todo, sweep_dir)
-    print(f"[sweep] wrote {path} and {sweep_dir / 'jobs.txt'}")
-    if args.submit:
-        out = subprocess.run(["sbatch", str(path)], capture_output=True, text=True)
-        print(out.stdout or out.stderr)
-    else:
-        print(f"[sweep] submit with: sbatch {path}")
+    chunk_size = 1000 if args.iridisx else len(todo)
+    if args.iridisx:
+        sweep_dir.mkdir(parents=True, exist_ok=True)
+        sweep_dir = Path(tempfile.mkdtemp(prefix="submission-", dir=sweep_dir))
+    for start in range(0, len(todo), chunk_size):
+        dest = sweep_dir / f"part-{start // chunk_size:03}" if len(todo) > chunk_size else sweep_dir
+        path = write_slurm(sweep, todo[start:start + chunk_size], dest)
+        print(f"[sweep] wrote {path} and {dest / 'jobs.txt'}")
+        if args.submit:
+            subprocess.run(["sbatch", str(path)], check=True)
+        else:
+            print(f"[sweep] submit with: sbatch {path}")
 
 
 if __name__ == "__main__":

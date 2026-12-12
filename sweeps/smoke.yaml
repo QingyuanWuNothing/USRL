@@ -1,7 +1,7 @@
 # Quick end-to-end check of the pipeline (minutes on a laptop).
 name: smoke
 methods: [stream_q_2026, stream_ac_2026]
-envs: configs/suites/classic3.yaml
+envs: configs/suites/gpu_classic.yaml
 seeds: 0-3
 seeds_per_job: 4
 total_steps: 20000

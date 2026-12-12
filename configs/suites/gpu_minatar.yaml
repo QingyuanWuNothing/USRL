@@ -1,0 +1,7 @@
+suite: minatar
+envs:
+- Gymnax/Asterix-MinAtar
+- Gymnax/Breakout-MinAtar
+- Gymnax/Freeway-MinAtar
+- Gymnax/Seaquest-MinAtar
+- Gymnax/SpaceInvaders-MinAtar

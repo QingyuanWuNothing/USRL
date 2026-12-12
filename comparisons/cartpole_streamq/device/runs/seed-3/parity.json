@@ -1,0 +1,7 @@
+{
+  "transitions": 1500,
+  "max_abs_error": 8.344650268554688e-07,
+  "termination_only": 64,
+  "truncation_only": 32,
+  "both": 32
+}
