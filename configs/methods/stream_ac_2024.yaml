@@ -1,0 +1,34 @@
+# Stream AC(lambda), 2024 recipe (arXiv 2410.14606v1/v2).
+agent: stream_ac
+source: "mohmdelsayed/streaming-drl@2024: stream_ac_continuous.py, stream_ac_discrete*.py"
+common:
+  gamma: 0.99
+  lamda: 0.8
+  entropy_coeff: 0.01
+  optimizer: obgd
+  pi_optimizer_kwargs: {lr: 1.0, glob: {kappa: 3.0}}
+  v_optimizer_kwargs: {lr: 1.0, glob: {kappa: 2.0}}
+  init: sparse_2024
+  sparsity: 0.9
+  reward_scaling: "2024"
+  bootstrap_on_truncation: false
+suites:
+  classic:
+    agent: {arch: mlp, hidden: [128, 128], time_feature: true}
+    env: {max_episode_steps: 10000}
+    total_steps: 500000
+  mujoco:
+    agent: {arch: mlp, hidden: [128, 128], time_feature: true}
+    env: {clip_action: true}
+    total_steps: 2000000    # script default; the v1 paper's extended runs used 20M steps
+  dmc:
+    agent: {arch: mlp, hidden: [128, 128], time_feature: true}
+    env: {clip_action: true}
+    total_steps: 2000000
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 10000000
+  atari:
+    agent: {arch: atari_cnn, hidden: [256], obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 10000000
+    x64: false   # official Atari scripts use float64; pass --set x64=true for exact dtype parity (~3x slower)

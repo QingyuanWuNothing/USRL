@@ -1,0 +1,22 @@
+# Step 1 of the stream-x v3 baseline protocol (App. E.1) for SAC1: 30 configurations
+# (2 defaults + 28 random) x 3 runs x 2M steps on the 50 control tasks.
+# Then:  usrl-analyze results_tuning --select-best results_tuning/best_configs.yaml
+name: tune_sac1_control
+methods: [sac1]
+envs: [configs/suites/mujoco10.yaml, configs/suites/dmc40.yaml]
+seeds: 0-2
+seeds_per_job: 3
+total_steps: 2000000
+search:
+  n: 30
+  seed: 0
+  defaults: [{agent.adam_b1: 0.0}, {agent.adam_b1: 0.9}]
+  space:
+    agent.q_lr: {logu: [1.0e-6, 1.0e-3]}
+    agent.adam_b1: {u: [0.7, 0.99]}
+    agent.adam_b2: {u: [0.9, 0.9999]}
+    agent.adam_eps: {logu: [1.0e-10, 1.0e-6]}
+    agent.tau: {u: [0.001, 0.05]}
+checkpoint_interval: 500000
+out: results_tuning
+slurm: {time: "24:00:00", cpus_per_task: 1, mem: 4G, setup: ["source .venv/bin/activate"]}

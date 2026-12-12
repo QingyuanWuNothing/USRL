@@ -1,0 +1,286 @@
+"""Expand a sweep file into jobs and launch them as a Slurm job array (or locally).
+
+A sweep file::
+
+    name: replicate_minatar_2026
+    methods: [stream_q_2026, stream_ac_2026]
+    envs: configs/suites/minatar5.yaml      # a suite file, or an explicit list
+    seeds: 0-29
+    seeds_per_job: 10                        # seeds vmapped inside one job
+    total_steps: null                        # null = preset default
+    overrides: []                            # --set overrides for every job
+    grid:                                    # optional: cartesian product of overrides
+      agent.lamda: [0.8, 0.9]
+    search:                                  # optional: random search (crossed with grid)
+      n: 30                                  # total configurations, defaults included
+      seed: 0
+      defaults: [{agent.adam_b1: 0.9}, {agent.adam_b1: 0.0}]
+      space:
+        agent.lr: {logu: [1.0e-7, 1.0e-3]}   # log-uniform
+        agent.adam_b1: {u: [0.7, 0.99]}      # uniform
+        agent.target_update_interval: {choice: [500, 2000]}
+    env_overrides: results/_sweeps/tune/best.yaml   # optional {method: {env: [overrides]}},
+                                             # e.g. from ``usrl-analyze --select-best``
+    num_workers: 0                           # env worker processes per job
+    checkpoint_interval: 1000000
+    out: results
+    slurm:
+      time: "24:00:00"
+      cpus_per_task: 4
+      mem: 8G
+      partition: null
+      account: null
+      max_concurrent: 200
+      setup: ["source .venv/bin/activate"]   # lines run before each job
+      extra: []                              # extra '#SBATCH ...' options
+
+Commands::
+
+    usrl-sweep sweeps/replicate_minatar_2026.yaml            # write files + print sbatch cmd
+    usrl-sweep sweeps/replicate_minatar_2026.yaml --submit   # also submit
+    usrl-sweep sweeps/replicate_minatar_2026.yaml --local 4  # run here, 4 jobs at a time
+    usrl-sweep sweeps/replicate_minatar_2026.yaml --dry-run  # list jobs only
+
+Jobs whose ``status.json`` says finished are skipped, so the same sweep can be
+resubmitted after failures or preemption; unfinished jobs resume from their
+checkpoint when one exists.
+"""
+
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import math
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+from .config import REPO_ROOT, parse_seeds
+
+
+def _envs(spec) -> list[str]:
+    """A suite file, an env id, or a list mixing both."""
+    if isinstance(spec, (list, tuple)):
+        return [e for item in spec for e in _envs(item)]
+    if str(spec).endswith((".yaml", ".yml")):
+        p = Path(spec)
+        if not p.is_absolute() and not p.exists():
+            p = REPO_ROOT / spec
+        return _envs(yaml.safe_load(open(p))["envs"])
+    return [str(spec)]
+
+
+def _safe(name: str) -> str:
+    return name.replace("/", "_").replace(":", "_")
+
+
+def _sample(spec, rng):
+    if not isinstance(spec, dict) or len(spec) != 1:
+        raise ValueError(f"search space entries are {{logu|u|choice: ...}}, got {spec!r}")
+    (kind, arg), = spec.items()
+    if kind == "logu":
+        v = 10 ** rng.uniform(math.log10(arg[0]), math.log10(arg[1]))
+    elif kind == "u":
+        v = rng.uniform(arg[0], arg[1])
+    elif kind == "choice":
+        return arg[int(rng.integers(len(arg)))]
+    else:
+        raise ValueError(f"unknown search distribution {kind!r}")
+    return float(f"{v:.4g}")
+
+
+def search_configs(search: dict) -> list[dict]:
+    """Defaults first, then random samples (fixed seed), ``n`` configurations in total."""
+    import numpy as np
+
+    defaults = [dict(d) for d in search.get("defaults", [])]
+    space = search.get("space", {})
+    rng = np.random.default_rng(int(search.get("seed", 0)))
+    n = int(search.get("n", len(defaults)))
+    out = defaults[:n]
+    while len(out) < n:
+        out.append({k: _sample(space[k], rng) for k in sorted(space)})
+    return out
+
+
+def _variants(sweep: dict) -> list[tuple[str, list[str]]]:
+    """(tag, overrides) for every grid point x search configuration."""
+    grid = sweep.get("grid") or {}
+    keys = sorted(grid)
+    combos = list(itertools.product(*[grid[k] for k in keys])) if keys else [()]
+    search = sweep.get("search")
+    configs = search_configs(search) if search else [None]
+    width = max(2, len(str(len(configs) - 1)))
+    out = []
+    for combo in combos:
+        g_over = [f"{k}={json.dumps(v)}" for k, v in zip(keys, combo)]
+        g_tag = "_".join(f"{k.split('.')[-1]}{v}" for k, v in zip(keys, combo))
+        for i, c in enumerate(configs):
+            over = list(g_over)
+            tag = g_tag
+            if c is not None:
+                over += [f"{k}={json.dumps(v)}" for k, v in c.items()]
+                tag = "_".join(t for t in (g_tag, f"cfg{i:0{width}d}") if t)
+            out.append((tag, over))
+    return out
+
+
+def _env_overrides(sweep: dict, strict: bool = True) -> dict:
+    path = sweep.get("env_overrides")
+    if not path:
+        return {}
+    p = Path(path)
+    if not p.is_absolute() and not p.exists():
+        p = REPO_ROOT / path
+    if not p.exists():
+        if strict:
+            raise FileNotFoundError(
+                f"env_overrides file {path} not found: run the tuning sweep and "
+                f"'usrl-analyze <tuning results> --select-best {path}' first"
+            )
+        return {}
+    return yaml.safe_load(open(p)) or {}
+
+
+def expand(sweep: dict, strict: bool = True) -> list[dict]:
+    """Jobs of a sweep.  ``strict=False`` tolerates a missing ``env_overrides`` file
+    (job names do not depend on it), for progress reporting."""
+    seeds = parse_seeds(sweep.get("seeds", "0"))
+    per = int(sweep.get("seeds_per_job", len(seeds)))
+    groups = [seeds[i : i + per] for i in range(0, len(seeds), per)]
+    variants = _variants(sweep)
+    per_env = _env_overrides(sweep, strict)
+    jobs = []
+    for method in sweep["methods"]:
+        for env in _envs(sweep["envs"]):
+            env_over = list((per_env.get(method) or {}).get(env, []))
+            for tag, v_over in variants:
+                over = list(sweep.get("overrides", [])) + env_over + v_over
+                for g in groups:
+                    run_name = (f"{tag}__" if tag else "") + (f"seeds_{g[0]}-{g[-1]}" if len(g) > 1 else f"seed_{g[0]}")
+                    jobs.append({"method": method, "env": env, "seeds": g, "overrides": over, "run_name": run_name})
+    return jobs
+
+
+def job_dir(sweep: dict, job: dict) -> Path:
+    return Path(sweep.get("out", "results")) / job["method"] / _safe(job["env"]) / job["run_name"]
+
+
+def is_finished(sweep: dict, job: dict) -> bool:
+    st = job_dir(sweep, job) / "status.json"
+    try:
+        return bool(json.loads(st.read_text()).get("finished"))
+    except Exception:
+        return False
+
+
+def job_command(sweep: dict, job: dict) -> str:
+    seeds = ",".join(str(s) for s in job["seeds"])
+    cmd = [
+        sys.executable if sweep.get("_local") else "python", "-m", "usrl.runner",
+        "--method", job["method"], "--env", job["env"], "--seeds", seeds,
+        "--out", str(sweep.get("out", "results")), "--run-name", job["run_name"], "--quiet", "--resume",
+        "--num-workers", str(int(sweep.get("num_workers", 0))),
+    ]
+    if sweep.get("total_steps"):
+        cmd += ["--total-steps", str(int(float(sweep["total_steps"])))]
+    if sweep.get("checkpoint_interval"):
+        cmd += ["--checkpoint-interval", str(int(float(sweep["checkpoint_interval"])))]
+    for o in job["overrides"]:
+        cmd += ["--set", o]
+    return " ".join(shlex.quote(c) for c in cmd)
+
+
+def write_slurm(sweep: dict, jobs: list[dict], sweep_dir: Path) -> Path:
+    sweep_dir.mkdir(parents=True, exist_ok=True)
+    (sweep_dir / "logs").mkdir(exist_ok=True)
+    cmds = [job_command(sweep, j) for j in jobs]
+    (sweep_dir / "jobs.txt").write_text("\n".join(cmds) + "\n")
+    s = sweep.get("slurm", {}) or {}
+    lines = [
+        "#!/bin/bash",
+        f"#SBATCH --job-name={sweep['name']}",
+        f"#SBATCH --array=0-{len(cmds) - 1}%{int(s.get('max_concurrent', 200))}",
+        f"#SBATCH --time={s.get('time', '24:00:00')}",
+        f"#SBATCH --cpus-per-task={int(s.get('cpus_per_task', 4))}",
+        f"#SBATCH --mem={s.get('mem', '8G')}",
+        f"#SBATCH --output={sweep_dir.resolve()}/logs/%A_%a.out",
+    ]
+    if s.get("partition"):
+        lines.append(f"#SBATCH --partition={s['partition']}")
+    if s.get("account"):
+        lines.append(f"#SBATCH --account={s['account']}")
+    lines += [f"#SBATCH {x}" for x in s.get("extra", [])]
+    lines += [
+        "",
+        "set -euo pipefail",
+        f"cd {REPO_ROOT}",
+        "export MUJOCO_GL=disable",
+        *(['export XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"'] if int(s.get("cpus_per_task", 4)) == 1 else []),
+        *s.get("setup", []),
+        f"CMD=$(sed -n \"$((SLURM_ARRAY_TASK_ID + 1))p\" {sweep_dir.resolve()}/jobs.txt)",
+        "echo \"$CMD\"",
+        "eval \"$CMD\"",
+    ]
+    path = sweep_dir / "submit.sbatch"
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def run_local(sweep: dict, jobs: list[dict], parallel: int):
+    from concurrent.futures import ThreadPoolExecutor
+
+    sweep = dict(sweep, _local=True)
+
+    def go(job):
+        cmd = job_command(sweep, job)
+        print(f"[sweep] start {job['method']} {job['env']} {job['run_name']}", flush=True)
+        res = subprocess.run(cmd, shell=True, cwd=REPO_ROOT)
+        print(f"[sweep] {'done' if res.returncode == 0 else 'FAILED'} {job['method']} {job['env']} {job['run_name']}", flush=True)
+        return res.returncode
+
+    with ThreadPoolExecutor(max_workers=parallel) as ex:
+        codes = list(ex.map(go, jobs))
+    failed = sum(c != 0 for c in codes)
+    print(f"[sweep] {len(codes) - failed} succeeded, {failed} failed")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Expand a sweep file and launch it on Slurm or locally.")
+    p.add_argument("sweep")
+    p.add_argument("--submit", action="store_true", help="call sbatch after writing the array script")
+    p.add_argument("--local", type=int, default=0, metavar="N", help="run jobs on this machine, N at a time")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--include-finished", action="store_true")
+    args = p.parse_args(argv)
+
+    sweep = yaml.safe_load(open(args.sweep))
+    sweep.setdefault("name", Path(args.sweep).stem)
+    jobs = expand(sweep)
+    todo = jobs if args.include_finished else [j for j in jobs if not is_finished(sweep, j)]
+    print(f"[sweep] {sweep['name']}: {len(jobs)} jobs, {len(jobs) - len(todo)} already finished, {len(todo)} to run")
+    if args.dry_run or not todo:
+        for j in todo[:20]:
+            print("  ", job_command(sweep, j))
+        if len(todo) > 20:
+            print(f"   ... and {len(todo) - 20} more")
+        return
+    if args.local:
+        run_local(sweep, todo, args.local)
+        return
+    sweep_dir = Path(sweep.get("out", "results")) / "_sweeps" / sweep["name"]
+    path = write_slurm(sweep, todo, sweep_dir)
+    print(f"[sweep] wrote {path} and {sweep_dir / 'jobs.txt'}")
+    if args.submit:
+        out = subprocess.run(["sbatch", str(path)], capture_output=True, text=True)
+        print(out.stdout or out.stderr)
+    else:
+        print(f"[sweep] submit with: sbatch {path}")
+
+
+if __name__ == "__main__":
+    main()

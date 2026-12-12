@@ -1,0 +1,9 @@
+# The five MinAtar games (minimal action set), used by stream-x, QRC(lambda), FSD,
+# Revisiting Adam and Streaming SPR.
+suite: minatar
+envs:
+  - MinAtar/Asterix-v1
+  - MinAtar/Breakout-v1
+  - MinAtar/Freeway-v1
+  - MinAtar/Seaquest-v1
+  - MinAtar/SpaceInvaders-v1

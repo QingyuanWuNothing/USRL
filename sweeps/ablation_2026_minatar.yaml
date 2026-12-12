@@ -1,0 +1,11 @@
+# Example ablation: remove one Stream-X ingredient at a time on MinAtar.
+name: ablation_2026_minatar
+methods: [stream_q_2026]
+envs: configs/suites/minatar5.yaml
+seeds: 0-9
+seeds_per_job: 10
+grid:
+  agent.layer_norm: [true, false]
+  agent.init: [sparse_2026, dense]
+out: results
+slurm: {time: "48:00:00", cpus_per_task: 4, mem: 8G, setup: ["source .venv/bin/activate"]}

@@ -1,0 +1,7 @@
+# Small continuous-control development set (a mix of MuJoCo and DMC).
+envs:
+  - HalfCheetah-v4
+  - Hopper-v4
+  - Ant-v4
+  - dmc:walker-walk
+  - dmc:cheetah-run

@@ -1,0 +1,6 @@
+# Cheap classic-control tasks for development and smoke tests.
+suite: classic
+envs:
+  - CartPole-v1
+  - Acrobot-v1
+  - MountainCar-v0

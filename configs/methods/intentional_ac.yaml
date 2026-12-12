@@ -1,0 +1,41 @@
+# Intentional AC(lambda) (Sharifnassab et al., arXiv 2604.19033, ICML 2026): Stream
+# AC(lambda) with one intentional-update optimizer per network -- critic eta 0.5, actor
+# eta 0.05 with the TD error additionally normalized by a running mean of |clipped
+# delta|.  Entropy bonus 0.01 sign(delta) inside the actor trace; Gaussian policy
+# (mean, softplus std); traces cleared on episode end; bootstraps on truncation;
+# reward trace cleared on termination only; no time feature (code; the paper says one
+# is appended).
+agent: stream_ac
+source: "sharifnassab/Intentional_RL: optimizer.py, intentional_ac.py"
+common:
+  gamma: 0.99
+  lamda: 0.8
+  entropy_coeff: 0.01
+  optimizer: intentional
+  pi_optimizer: intentional_policy   # + delta normalized by a running mean of |delta|
+  pi_optimizer_kwargs: {glob: {eta: 0.05}}
+  v_optimizer_kwargs: {glob: {eta: 0.5}}
+  init: sparse_2024
+  sparsity: 0.9
+  arch: mlp
+  hidden: [128, 128]
+  reward_scaling: "2024"
+  reward_reset_on_truncation: false
+  bootstrap_on_truncation: true
+suites:
+  mujoco:
+    env: {clip_action: true}
+    total_steps: 5000000
+  dmc:
+    env: {clip_action: true}
+    total_steps: 5000000
+  classic:   # not in the paper: generic settings, untuned
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  minatar:   # not in the paper: generic settings, untuned
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  atari:   # not in the paper: generic settings, untuned
+    agent: {arch: atari_cnn, hidden: [256], obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 50000000

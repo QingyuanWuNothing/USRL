@@ -1,0 +1,13 @@
+# 10 MuJoCo Gym tasks of stream-x v3 (Table 2).
+suite: mujoco
+envs:
+  - Ant-v4
+  - HalfCheetah-v4
+  - Hopper-v4
+  - Humanoid-v4
+  - HumanoidStandup-v4
+  - InvertedDoublePendulum-v4
+  - InvertedPendulum-v4
+  - Pusher-v4
+  - Reacher-v4
+  - Walker2d-v4

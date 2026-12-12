@@ -1,0 +1,29 @@
+# Q-learning (stream-x v3 App. E.3): the one-step streaming base of Stream-Q with
+# none of the Stream-X ingredients -- lambda = 0, plain SGD, no LayerNorm, no
+# sparse init, no observation or reward normalization; same network and
+# epsilon schedule as Stream-Q.  Default step size 3e-4; the paper reports the
+# best of 30 step sizes per game (LogU[1e-7, 1e-3]).
+agent: stream_q
+source: "arXiv 2410.14606v3 App. E.1/E.3"
+common:
+  act_first: true         # a' chosen before the update (2026 order)
+  trace_cut: after
+  gamma: 0.99
+  lamda: 0.0
+  optimizer: sgd
+  optimizer_kwargs: {lr: 3.0e-4}
+  init: dense
+  layer_norm: false
+  activation: leaky_relu
+  normalize_obs: false
+  reward_scaling: null
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  exploration_fraction: 0.2
+  bootstrap_on_truncation: true
+suites:
+  classic: {agent: {arch: mlp, hidden: [128, 128]}, env: {max_episode_steps: 1000}, total_steps: 500000}
+  minatar: {agent: {arch: minatar_cnn, hidden: [128]}, total_steps: 5000000}
+  atari:
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05}
+    total_steps: 50000000

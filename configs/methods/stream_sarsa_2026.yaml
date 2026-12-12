@@ -1,0 +1,29 @@
+# Stream SARSA(lambda), 2026 recipe (arXiv 2410.14606v3).
+agent: stream_q
+source: "mohmdelsayed/streaming-drl@2026: stream_sarsa.py, stream_sarsa_minatar.py, stream_sarsa_atari.py"
+common:
+  backup: sampled         # SARSA: a' is chosen first and used in the target
+  trace_cut: none
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: streaming_v3
+  optimizer_kwargs: {lr: 3.0e-4, outer: {beta: 0.99995}}
+  init: sparse_2026
+  sparsity: 0.95
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  exploration_fraction: 0.2
+  reward_scaling: "2026"
+  bootstrap_on_truncation: true
+suites:
+  classic:
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  atari:
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, obs_norm_shared_axis: 0}
+    total_steps: 50000000
+    x64: false   # official Atari scripts use float64; pass --set x64=true for exact dtype parity (~3x slower)

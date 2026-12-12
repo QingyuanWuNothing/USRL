@@ -1,0 +1,11 @@
+# Stream-X 2026 Figure 1b protocol, Atari: 58 games, 200M frames (50M agent steps), 30 seeds.
+# Expensive: ~40 core-hours per (method, game, seed); see README, "Throughput".
+name: replicate_2026_atari58
+methods: [stream_q_2026, stream_sarsa_2026, stream_ac_2026]
+envs: configs/suites/atari58.yaml
+seeds: 0-29
+seeds_per_job: 1          # conv nets gain nothing from vmapping seeds on CPU; 1 seed per core
+num_workers: 0
+checkpoint_interval: 1000000
+out: results
+slurm: {time: "3-00:00:00", cpus_per_task: 1, mem: 4G, setup: ["source .venv/bin/activate"]}

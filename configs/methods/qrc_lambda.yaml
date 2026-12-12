@@ -1,0 +1,38 @@
+# Watkins QRC(lambda) (Elelimy et al., arXiv 2507.09087, RLC 2025, Alg. 4): gradient-TD
+# Q-learning with eligibility traces and a separate h net (same architecture) that
+# estimates E[delta | s, a].  Plain SGD, alpha_q = 1e-4, alpha_h = 0.1 alpha_q (official
+# yaml; the paper's Table 7 reads "h step size 1.0"), weight regularizer beta = 1
+# (beta_reg: 0 gives QC(lambda)).  Traces cleared after the update on episode end or a
+# non-greedy action (stream-x 2024 rule); stream-x 2024 obs/reward normalization.
+agent: stream_qrc
+source: "esraaelelimy/gtd_algos: qrc.py, minatar_qrc.yaml"
+common:
+  gamma: 0.99
+  lamda: 0.8
+  step_rule: sgd
+  lr: 1.0e-4
+  h_lr: 1.0e-5
+  act_first: false
+  reg: weights
+  beta_reg: 1.0
+  trace_cut: after
+  init: sparse_2024
+  sparsity: 0.9
+  layer_norm: true
+  activation: leaky_relu
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  exploration_fraction: 0.2
+  reward_scaling: "2024"
+  bootstrap_on_truncation: true
+suites:
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  classic:   # not in the paper; the code's DenseQNetwork
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  atari:   # not in the paper: generic settings, untuned
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 50000000

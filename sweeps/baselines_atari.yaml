@@ -1,0 +1,13 @@
+# Step 2 of the stream-x v3 baseline protocol: the best configuration per game
+# with 30 runs x 50M agent steps (200M frames), one seed per single-core job.
+name: baselines_atari
+methods: [dqn1, q_learning]
+envs: configs/suites/atari58.yaml
+seeds: 0-29
+seeds_per_job: 1
+env_overrides: results_tuning/best_configs.yaml
+# (the tuning sweep's shared exploration_fraction override is not carried over,
+# so the preset's 1 -> 0.01 over 2.5M of 50M steps applies)
+checkpoint_interval: 1000000
+out: results
+slurm: {time: "96:00:00", cpus_per_task: 1, mem: 4G, setup: ["source .venv/bin/activate"]}

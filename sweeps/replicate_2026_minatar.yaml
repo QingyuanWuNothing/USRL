@@ -1,0 +1,9 @@
+# Stream-X 2026 recipe on MinAtar (5M steps, 30 seeds).
+name: replicate_2026_minatar
+methods: [stream_q_2026, stream_sarsa_2026, stream_ac_2026]
+envs: configs/suites/minatar5.yaml
+seeds: 0-29
+seeds_per_job: 10
+checkpoint_interval: 500000
+out: results
+slurm: {time: "48:00:00", cpus_per_task: 4, mem: 8G, setup: ["source .venv/bin/activate"]}

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80" role="img" aria-label="USRL mark: three streams merging into one line of single samples">
+  <style>.ink{fill:#1c2430}</style>
+  <g fill="none" stroke-width="7" stroke-linecap="round">
+    <path d="M8 16 C34 16 34 40 60 40" stroke="#3b6fe0"/>
+    <path d="M8 64 C34 64 34 40 60 40" stroke="#7a5fd0"/>
+    <path d="M8 40 H60" stroke="#e0722f"/>
+  </g>
+  <g class="ink"><circle cx="76" cy="40" r="5"/><circle cx="94" cy="40" r="5"/><circle cx="112" cy="40" r="5"/></g>
+</svg>

@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Streaming RL control room</title>
+<meta name="claude:search" content="A project control room for a streaming deep reinforcement learning research codebase. People move tasks across a kanban board, track Slurm sweep progress, mark each method and benchmark suite in a replication matrix, and keep a decision log. It looks like a precision instrument: an aluminium panel with a long milestone scale and an orange pointer. Also known as a project tracker, experiment dashboard or research ops board.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#e9eaec,#141517);--panel:light-dark(#f6f6f7,#1d1f22);--card:light-dark(#ffffff,#25282c);
+--ink:light-dark(#0b0b0c,#eceef0);--mute:light-dark(#585c63,#9aa0a8);--line:light-dark(#c9cbcf,#34373c);
+--acc:#ff4f00;--acc-ink:light-dark(#c23a00,#ff7a3d);--ok:light-dark(#1f7a3a,#56c27a);--warn:light-dark(#9a6a00,#e2b341);--bad:light-dark(#b3261e,#ff7b72)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,-apple-system,Segoe UI,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(20px,3vw,40px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:500;font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-weight:500;font-size:24px;line-height:1.1;margin:0}
+p{margin:0}
+.sub{color:var(--mute);max-width:70ch}
+.mono,code{font-family:"Geist Mono",ui-monospace,monospace;font-size:14px}
+button,select,input,textarea{font:inherit;color:inherit}
+button{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--card);cursor:pointer}
+button:hover{border-color:var(--ink)}
+button.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button.small{min-height:36px;padding:0 10px;font-size:14px}
+button:disabled{opacity:.45;cursor:not-allowed}
+input,select,textarea{font-size:16px;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:8px 10px;width:100%}
+textarea{min-height:110px;resize:vertical}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+label{display:block;font-size:14px;color:var(--mute);margin:10px 0 4px}
+.scroll{overflow-x:auto}
+nav.links{display:flex;gap:6px;flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}
+nav.links a{flex:none;color:var(--ink);text-decoration:none;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);font-size:15px}
+nav.links a:hover{border-color:var(--ink)}
+/* readout + scale */
+.top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:20px;align-items:end}
+.read{display:flex;gap:28px;flex-wrap:wrap}
+.read div{min-width:90px}
+.read b{display:block;font-weight:500;font-size:30px;line-height:1.1;font-variant-numeric:tabular-nums}
+.read span{font-size:14px;color:var(--mute)}
+.scale{position:relative;margin-top:26px;padding:18px 0 4px}
+.rail{position:relative;height:56px;border-top:2px solid var(--ink)}
+.tick{position:absolute;top:-2px;width:2px;background:var(--ink)}
+.ms{position:absolute;top:0;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:4px;width:min(150px,18vw);text-align:center;cursor:pointer;background:none;border:0;padding:0;min-height:0}
+.ms i{display:block;width:16px;height:16px;border-radius:50%;margin-top:-9px;border:2px solid var(--ink);background:var(--bg)}
+.ms.done i{background:var(--ink)}
+.ms.active i{background:var(--acc);border-color:var(--acc);box-shadow:0 0 0 5px color-mix(in srgb,var(--acc) 25%,transparent)}
+.ms span{font-size:13px;line-height:1.25;color:var(--mute)}
+.ms.active span{color:var(--ink);font-weight:600}
+.pointer{position:absolute;top:-30px;transform:translateX(-50%);font-size:13px;color:var(--acc-ink);font-weight:600;white-space:nowrap}
+.pointer::after{content:"";display:block;margin:2px auto 0;width:0;height:0;border:7px solid transparent;border-top-color:var(--acc);border-bottom:0}
+.fill{position:absolute;top:-2px;left:0;height:2px;background:var(--acc)}
+/* board */
+.tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:16px 0}
+.tools input{max-width:260px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{min-height:36px;padding:0 12px;border-radius:999px;font-size:14px;background:var(--panel)}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.board{display:grid;grid-template-columns:repeat(4,minmax(220px,1fr));gap:12px}
+.col{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;min-height:200px}
+.col h3{margin:0 0 10px;font-weight:500;font-size:16px;display:flex;justify-content:space-between}
+.col h3 small{color:var(--mute);font-weight:400}
+.col.drop{outline:2px dashed var(--acc);outline-offset:-4px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px;cursor:grab}
+.card:hover{border-color:var(--ink)}
+.card .t{font-size:15px;line-height:1.35}
+.card .m{display:flex;gap:8px;align-items:center;margin-top:6px;font-size:13px;color:var(--mute);flex-wrap:wrap}
+.card .note{font-size:13px;color:var(--mute);margin-top:4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.p1{color:var(--acc-ink);font-weight:600}
+.add{display:flex;gap:6px;margin-bottom:10px}
+.add input{min-height:40px}
+.add button{min-height:40px}
+@media(max-width:900px){.board{grid-template-columns:repeat(4,minmax(240px,1fr));overflow-x:auto;scroll-snap-type:x mandatory}.col{scroll-snap-align:start}}
+/* tables */
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-weight:500;color:var(--mute);font-size:14px}
+.bar{position:relative;height:10px;border-radius:5px;background:var(--line);overflow:hidden;min-width:90px}
+.bar i{position:absolute;inset:0 auto 0 0;background:var(--ink)}
+.bar b{position:absolute;inset:0 auto 0 0;background:var(--acc);opacity:.8}
+.pill{display:inline-block;padding:2px 10px;border-radius:999px;font-size:13px;border:1px solid var(--line);white-space:nowrap}
+.s-done,.s-matches{border-color:var(--ok);color:var(--ok)}
+.s-running,.s-submitted,.s-complete{border-color:var(--acc);color:var(--acc-ink)}
+.s-deviates,.s-failed,.s-blocked{border-color:var(--bad);color:var(--bad)}
+.s-paused,.s-planned{border-color:var(--warn);color:var(--warn)}
+/* matrix */
+.mx td,.mx th{text-align:center}
+.mx th:first-child,.mx td:first-child{text-align:left}
+.cell{min-height:44px;width:100%;border-radius:8px;font-size:13px;padding:4px 6px;line-height:1.2}
+.cell small{display:block;color:var(--mute);font-size:12px}
+.c-not_run{background:var(--card)}
+.c-planned{background:color-mix(in srgb,var(--warn) 14%,var(--card))}
+.c-running{background:color-mix(in srgb,var(--acc) 16%,var(--card))}
+.c-complete{background:color-mix(in srgb,var(--acc) 34%,var(--card))}
+.c-matches{background:color-mix(in srgb,var(--ok) 30%,var(--card))}
+.c-deviates{background:color-mix(in srgb,var(--bad) 28%,var(--card))}
+.legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:12px;font-size:13px;color:var(--mute)}
+.legend span::before{content:"";display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px;background:var(--c)}
+/* log */
+.logform{display:grid;grid-template-columns:160px minmax(0,1fr) auto;gap:8px;margin:14px 0}
+@media(max-width:600px){.logform{grid-template-columns:1fr}.top{grid-template-columns:1fr}}
+.entry{display:grid;grid-template-columns:120px minmax(0,1fr) auto;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);align-items:start}
+.entry time{font-size:13px;color:var(--mute)}
+.entry p{white-space:pre-wrap}
+@media(max-width:600px){.entry{grid-template-columns:1fr auto}.entry time{grid-column:1/-1}}
+.k-decision{color:var(--acc-ink)}.k-result{color:var(--ok)}.k-issue{color:var(--bad)}
+section{border-top:1px solid var(--line)}
+.head{display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--ink);width:min(560px,calc(100vw - 32px));padding:20px}
+dialog::backdrop{background:rgb(0 0 0/.35)}
+.row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}
+.row .sp{margin-right:auto}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 12px}
+#note{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;display:none;gap:12px;align-items:center;z-index:9;max-width:calc(100vw - 32px)}
+#note button{min-height:34px;background:transparent;color:var(--bg);border-color:var(--bg)}
+.banner{padding:10px 14px;border-radius:10px;border:1px solid var(--warn);color:var(--warn);margin-top:12px;display:none}
+.empty{color:var(--mute);font-size:14px;padding:8px 2px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band">
+ <div class="wrap">
+  <div class="top">
+   <div>
+    <h1>Streaming RL control room</h1>
+    <p class="sub">Tasks, sweeps, replication status and decisions for the usrl benchmark, in one place.</p>
+   </div>
+   <div class="read" id="readout">
+    <div><b id="r-open">–</b><span>open tasks</span></div>
+    <div><b id="r-run">–</b><span>jobs running</span></div>
+    <div><b id="r-rep">–</b><span>cells replicated</span></div>
+   </div>
+  </div>
+  <div class="scale" aria-label="Milestones">
+   <div class="rail" id="rail"></div>
+  </div>
+  <p class="sub" id="ms-detail" style="margin-top:8px;font-size:15px"></p>
+  <div class="banner" id="banner"></div>
+  <nav class="links" style="margin-top:18px">
+   <a href="#board">Board</a><a href="#experiments">Experiments</a><a href="#replication">Replication</a><a href="#log">Log</a><a href="#import">Import status</a>
+  </nav>
+ </div>
+</header>
+
+<section class="band" id="board">
+ <div class="wrap">
+  <div class="head"><h2>Task board</h2><span class="sub" id="b-count"></span></div>
+  <div class="tools">
+   <input id="q" type="search" placeholder="Search tasks" aria-label="Search tasks">
+   <div class="chips" id="areas"></div>
+  </div>
+  <div class="board" id="cols"></div>
+ </div>
+</section>
+
+<section class="band" id="experiments">
+ <div class="wrap">
+  <div class="head"><h2>Experiments</h2><span class="sub" id="x-sum"></span></div>
+  <p class="sub" style="margin-top:6px">One row per sweep file. Job counts come from <code>usrl-status</code>; the status is yours to set.</p>
+  <div class="scroll" style="margin-top:12px">
+   <table class="stack" id="xt">
+    <thead><tr><th>Sweep</th><th>Status</th><th>Progress</th><th>Jobs</th><th>Core-hours</th><th>Launch</th><th></th></tr></thead>
+    <tbody></tbody>
+   </table>
+  </div>
+  <p class="empty" id="x-empty" hidden>No sweeps yet. Import a status summary below, or add one.</p>
+  <div class="row" style="justify-content:flex-start"><button id="x-add" class="small">Add sweep</button></div>
+ </div>
+</section>
+
+<section class="band" id="replication">
+ <div class="wrap">
+  <div class="head"><h2>Replication matrix</h2><span class="sub" id="m-sum"></span></div>
+  <p class="sub" style="margin-top:6px">Each cell is one method on one benchmark suite. Select a cell to record the paper's number, ours, and the verdict.</p>
+  <div class="scroll" style="margin-top:12px"><table class="mx" id="mx"></table></div>
+  <div class="legend">
+   <span style="--c:var(--card)">not run</span><span style="--c:color-mix(in srgb,var(--warn) 30%,var(--card))">planned</span><span style="--c:color-mix(in srgb,var(--acc) 30%,var(--card))">running</span><span style="--c:color-mix(in srgb,var(--acc) 55%,var(--card))">runs complete, unchecked</span><span style="--c:color-mix(in srgb,var(--ok) 50%,var(--card))">matches paper</span><span style="--c:color-mix(in srgb,var(--bad) 50%,var(--card))">deviates</span>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="log">
+ <div class="wrap">
+  <div class="head"><h2>Decision log</h2><span class="sub" id="l-count"></span></div>
+  <form class="logform" id="lf">
+   <select id="lk" aria-label="Entry kind"><option value="decision">Decision</option><option value="result">Result</option><option value="issue">Issue</option><option value="note">Note</option></select>
+   <input id="lt" placeholder="What was decided, found or broken" aria-label="Log entry">
+   <button class="pri" type="submit">Add</button>
+  </form>
+  <div id="entries"></div>
+ </div>
+</section>
+
+<section class="band" id="import">
+ <div class="wrap">
+  <div class="head"><h2>Import status</h2><span class="sub" id="i-last"></span></div>
+  <p class="sub" style="margin-top:6px">On the cluster, run the command below and paste its output. Sweep job counts and matrix progress update; your statuses and verdicts are kept.</p>
+  <div class="row" style="justify-content:flex-start;margin-top:10px"><code class="mono" style="padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card)">usrl-status --stale-hours 6</code><button class="small" data-copy="usrl-status --stale-hours 6">Copy</button></div>
+  <label for="ij">Status JSON</label>
+  <textarea id="ij" class="mono" placeholder='{"generated": "...", "sweeps": [...], "pairs": [...]}'></textarea>
+  <div class="row" style="justify-content:flex-start"><button class="pri" id="ib">Import</button><span class="sub" id="imsg"></span></div>
+ </div>
+</section>
+
+<dialog id="dlg"><form method="dialog" id="df"></form></dialog>
+<div id="note" role="status"><span id="nt"></span><button id="nu" class="small" type="button">Undo</button></div>
+
+<script>
+{
+const AREAS=["survey","benchmark","replication","methods","analysis","infra","writing"];
+const COLS=[["backlog","Backlog"],["doing","In progress"],["blocked","Blocked"],["done","Done"]];
+const XS=["planned","submitted","running","paused","done","failed"];
+const CS=[["not_run","not run"],["planned","planned"],["running","running"],["complete","runs complete, unchecked"],["matches","matches paper"],["deviates","deviates"]];
+const SUITES=["classic","minatar","mujoco","dmc","atari"];
+const S={tasks:new Map(),ms:new Map(),sweeps:new Map(),cells:new Map(),log:new Map(),meta:null};
+let db=null,canWrite=true,area=null,undo=null;
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`};
+const sid=s=>String(s).replace(/[^A-Za-z0-9_\-.~:@+]/g,"_").slice(0,150)||"x";
+const num=v=>Number.isFinite(+v)?+v:0;
+
+function toast(msg,fn){$("nt").textContent=msg;undo=fn||null;$("nu").style.display=fn?"":"none";$("note").style.display="flex";clearTimeout(toast.t);toast.t=setTimeout(()=>{$("note").style.display="none";undo=null},7000)}
+$("nu").addEventListener("click",async()=>{const f=undo;undo=null;$("note").style.display="none";if(f)await f()});
+
+async function put(path,data){
+ if(!db){toast("Saved data isn't available in this view");return false}
+ try{await db.doc(path).set(data);return true}catch(e){
+  if(e&&e.code==="invalid_argument"&&!canWrite){toast("You can view this page but not change it");}
+  else if(e&&e.code==="invalid_argument"){canWrite=false;setRO();toast("Your access is view-only, so changes aren't saved")}
+  else toast("Couldn't save: "+(e&&e.message||"unknown error"));return false}
+}
+async function del(path,prev){
+ if(!db)return;try{await db.doc(path).delete();if(prev)toast("Deleted",()=>put(path,prev))}catch(e){toast("Couldn't delete: "+(e&&e.message||""))}
+}
+function setRO(){document.querySelectorAll("#lf button,#x-add,#ib,.add button").forEach(b=>b.disabled=!canWrite)}
+
+/* ---------- milestones ---------- */
+function drawScale(){
+ const ms=[...S.ms.values()].sort((a,b)=>num(a.order)-num(b.order));
+ const rail=$("rail");
+ if(!ms.length){rail.innerHTML='<p class="empty" style="padding-top:10px">No milestones yet.</p>';$("ms-detail").textContent="";return}
+ const n=ms.length,pos=i=>n===1?50:4+i*(92/(n-1));
+ let ai=ms.findIndex(m=>m.status==="active");const lastDone=ms.map(m=>m.status).lastIndexOf("done");
+ const fillTo=ai>=0?pos(ai):lastDone>=0?pos(lastDone):0;
+ rail.innerHTML=`<div class="fill" style="width:${fillTo}%"></div>`+
+  ms.map((m,i)=>`<div class="tick" style="left:${pos(i)}%;height:${m.status==="active"?14:8}px"></div>`).join("")+
+  ms.map((m,i)=>`<button class="ms ${esc(m.status)}" style="left:${pos(i)}%" data-ms="${esc(m._id)}" type="button"><i></i><span>${esc(m.title)}</span></button>`).join("")+
+  (ai>=0?`<div class="pointer" style="left:${pos(ai)}%">now</div>`:"");
+ const a=ms[ai>=0?ai:Math.max(lastDone,0)];
+ $("ms-detail").textContent=a?(a.title+(a.detail?": "+a.detail:"")):"";
+}
+$("rail").addEventListener("click",e=>{const b=e.target.closest("[data-ms]");if(b)editMs(b.dataset.ms)});
+
+/* ---------- board ---------- */
+function drawAreas(){
+ $("areas").innerHTML=[null,...AREAS].map(a=>`<button type="button" class="chip" aria-pressed="${area===a}" data-a="${a??""}">${a??"all"}</button>`).join("");
+}
+$("areas").addEventListener("click",e=>{const b=e.target.closest("[data-a]");if(!b)return;area=b.dataset.a||null;drawAreas();drawBoard()});
+$("q").addEventListener("input",()=>drawBoard());
+function drawBoard(){
+ const q=$("q").value.trim().toLowerCase();
+ const all=[...S.tasks.values()];
+ const vis=all.filter(t=>(!area||t.area===area)&&(!q||(t.title+" "+(t.note||"")).toLowerCase().includes(q)));
+ $("b-count").textContent=`${all.filter(t=>t.status!=="done").length} open of ${all.length}`;
+ $("cols").innerHTML=COLS.map(([k,l])=>{
+  const ts=vis.filter(t=>(t.status||"backlog")===k).sort((a,b)=>num(a.prio||2)-num(b.prio||2)||String(b.updated||"").localeCompare(String(a.updated||"")));
+  return `<div class="col" data-col="${k}"><h3>${l}<small>${ts.length}</small></h3>`+
+   (k==="backlog"?`<form class="add" data-add><input aria-label="New task" placeholder="New task" name="t"><button class="small" ${canWrite?"":"disabled"}>Add</button></form>`:"")+
+   (ts.length?ts.map(card).join(""):`<p class="empty">${k==="blocked"?"Nothing blocked.":"Empty."}</p>`)+`</div>`}).join("");
+ $("r-open").textContent=all.filter(t=>t.status!=="done").length;
+}
+function card(t){
+ return `<div class="card" draggable="true" tabindex="0" data-t="${esc(t._id)}"><div class="t">${esc(t.title)}</div>`+
+  (t.note?`<div class="note">${esc(t.note)}</div>`:"")+
+  `<div class="m"><span>${esc(t.area||"")}</span>${num(t.prio)===1?'<span class="p1">high priority</span>':num(t.prio)===3?'<span>low priority</span>':""}</div></div>`;
+}
+$("cols").addEventListener("submit",async e=>{
+ e.preventDefault();const f=e.target.closest("[data-add]");if(!f)return;const v=f.t.value.trim();if(!v)return;
+ const id=sid(v.toLowerCase().slice(0,40))+"-"+Math.random().toString(36).slice(2,7);
+ if(await put("tasks/"+id,{title:v,area:area||"benchmark",status:"backlog",prio:2,note:"",updated:today()}))f.t.value="";
+});
+$("cols").addEventListener("click",e=>{const c=e.target.closest("[data-t]");if(c)editTask(c.dataset.t)});
+$("cols").addEventListener("keydown",e=>{const c=e.target.closest("[data-t]");if(c&&(e.key==="Enter"||e.key===" ")){e.preventDefault();editTask(c.dataset.t)}});
+let dragId=null;
+$("cols").addEventListener("dragstart",e=>{const c=e.target.closest("[data-t]");if(c){dragId=c.dataset.t;e.dataTransfer.effectAllowed="move"}});
+$("cols").addEventListener("dragover",e=>{const col=e.target.closest("[data-col]");if(col&&dragId){e.preventDefault();document.querySelectorAll(".col.drop").forEach(x=>x!==col&&x.classList.remove("drop"));col.classList.add("drop")}});
+$("cols").addEventListener("dragleave",e=>{const col=e.target.closest("[data-col]");if(col&&!col.contains(e.relatedTarget))col.classList.remove("drop")});
+$("cols").addEventListener("drop",async e=>{const col=e.target.closest("[data-col]");document.querySelectorAll(".col.drop").forEach(x=>x.classList.remove("drop"));if(!col||!dragId)return;e.preventDefault();
+ const t=S.tasks.get(dragId);const id=dragId;dragId=null;if(!t||t.status===col.dataset.col)return;
+ const prev=strip(t);await put("tasks/"+id,{...prev,status:col.dataset.col,updated:today()});toast("Moved to "+col.dataset.col,()=>put("tasks/"+id,prev))});
+const strip=o=>{const c={...o};delete c._id;return c};
+
+/* ---------- dialogs ---------- */
+const opts=(list,v)=>list.map(x=>{const [k,l]=Array.isArray(x)?x:[x,x];return `<option value="${esc(k)}" ${String(v)===String(k)?"selected":""}>${esc(l)}</option>`}).join("");
+function openDlg(html,onSave,onDelete){
+ const f=$("df");f.innerHTML=html+`<div class="row">${onDelete?'<button type="button" class="sp" id="d-del">Delete</button>':""}<button value="cancel" type="button" id="d-x">Cancel</button><button class="pri" value="ok" id="d-ok" ${canWrite?"":"disabled"}>Save</button></div>`;
+ $("d-x").onclick=()=>$("dlg").close();
+ if(onDelete)$("d-del").onclick=async()=>{$("dlg").close();await onDelete()};
+ f.onsubmit=async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(f));$("dlg").close();await onSave(data)};
+ $("dlg").showModal();
+}
+function editTask(id){
+ const t=S.tasks.get(id);if(!t)return;
+ openDlg(`<h2>Edit task</h2><label for="f-t">Title</label><input id="f-t" name="title" value="${esc(t.title)}" required>
+  <div class="grid2"><div><label for="f-s">Status</label><select id="f-s" name="status">${opts(COLS,t.status)}</select></div>
+  <div><label for="f-p">Priority</label><select id="f-p" name="prio">${opts([["1","high"],["2","normal"],["3","low"]],t.prio||2)}</select></div></div>
+  <label for="f-a">Area</label><select id="f-a" name="area">${opts(AREAS,t.area)}</select>
+  <label for="f-n">Notes</label><textarea id="f-n" name="note">${esc(t.note||"")}</textarea>`,
+  d=>put("tasks/"+id,{...strip(t),title:d.title.trim()||t.title,status:d.status,prio:+d.prio,area:d.area,note:d.note,updated:today()}),
+  ()=>del("tasks/"+id,strip(t)));
+}
+function editMs(id){
+ const m=S.ms.get(id);if(!m)return;
+ openDlg(`<h2>Milestone</h2><label for="m-t">Title</label><input id="m-t" name="title" value="${esc(m.title)}">
+  <label for="m-s">Status</label><select id="m-s" name="status">${opts([["done","done"],["active","in progress (pointer)"],["next","upcoming"]],m.status)}</select>
+  <label for="m-d">Detail</label><textarea id="m-d" name="detail">${esc(m.detail||"")}</textarea>`,
+  async d=>{
+   if(d.status==="active")for(const [k,o] of S.ms)if(k!==id&&o.status==="active")await put("milestones/"+k,{...strip(o),status:"next"});
+   await put("milestones/"+id,{...strip(m),title:d.title,status:d.status,detail:d.detail});
+  });
+}
+
+/* ---------- experiments ---------- */
+function drawSweeps(){
+ const rows=[...S.sweeps.values()].sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+ $("x-empty").hidden=rows.length>0;
+ let running=0,jobs=0,fin=0;
+ $("xt").tBodies[0].innerHTML=rows.map(r=>{
+  const J=num(r.jobs),F=num(r.finished),R=num(r.running),st=num(r.stale);running+=R;jobs+=J;fin+=F;
+  const pf=J?F/J*100:0,pp=Math.max(pf,num(r.progress)*100);
+  const cmd=`usrl-sweep ${r.file||("sweeps/"+r.name+".yaml")} --submit`;
+  return `<tr><td><b style="font-weight:500">${esc(r.name)}</b><div class="sub" style="font-size:13px">${esc(r.purpose||"")}</div></td>
+   <td><span class="pill s-${esc(r.status||"planned")}">${esc(r.status||"planned")}</span></td>
+   <td><div class="bar" title="${pp.toFixed(1)}% of steps"><b style="width:${pp}%"></b><i style="width:${pf}%"></i></div></td>
+   <td class="mono">${F}/${J}${R?` · ${R} run`:""}${st?` · <span style="color:var(--bad)">${st} stale</span>`:""}</td>
+   <td class="mono">${r.coreHours?esc(Number(r.coreHours).toLocaleString()):"–"}</td>
+   <td><button class="small" type="button" data-copy="${esc(cmd)}">Copy command</button></td>
+   <td><button class="small" type="button" data-sw="${esc(r._id)}">Edit</button></td></tr>`}).join("");
+ $("x-sum").textContent=rows.length?`${fin.toLocaleString()} of ${jobs.toLocaleString()} jobs finished`:"";
+ $("r-run").textContent=running;
+}
+$("xt").addEventListener("click",e=>{const b=e.target.closest("[data-sw]");if(b)editSweep(b.dataset.sw)});
+$("x-add").addEventListener("click",()=>editSweep(null));
+function editSweep(id){
+ const r=id?S.sweeps.get(id):{name:"",file:"",purpose:"",status:"planned",jobs:0,finished:0,running:0,stale:0,progress:0,coreHours:""};
+ openDlg(`<h2>${id?"Edit sweep":"Add sweep"}</h2>
+  <label for="s-n">Name</label><input id="s-n" name="name" value="${esc(r.name)}" ${id?"readonly":""} required>
+  <label for="s-f">Sweep file</label><input id="s-f" name="file" value="${esc(r.file||"")}" placeholder="sweeps/name.yaml">
+  <label for="s-p">Purpose</label><input id="s-p" name="purpose" value="${esc(r.purpose||"")}">
+  <div class="grid2"><div><label for="s-s">Status</label><select id="s-s" name="status">${opts(XS,r.status)}</select></div>
+  <div><label for="s-c">Core-hours (estimate)</label><input id="s-c" name="coreHours" inputmode="numeric" value="${esc(r.coreHours||"")}"></div></div>`,
+  d=>{const name=d.name.trim();if(!name)return;return put("sweeps/"+sid(name),{...strip(r),name,file:d.file.trim(),purpose:d.purpose.trim(),status:d.status,coreHours:d.coreHours===""?"":num(d.coreHours),updated:today()})},
+  id?()=>del("sweeps/"+id,strip(r)):null);
+}
+
+/* ---------- matrix ---------- */
+function drawMatrix(){
+ const cells=[...S.cells.values()];
+ const ord=new Map();for(const c of cells)ord.set(c.method,Math.min(ord.get(c.method)??99,num(c.order??99)));
+ const methods=[...ord.keys()].sort((a,b)=>ord.get(a)-ord.get(b)||String(a).localeCompare(String(b)));
+ if(!methods.length){$("mx").innerHTML='<tr><td class="empty">No matrix cells yet.</td></tr>';$("r-rep").textContent="0";$("m-sum").textContent="";return}
+ $("mx").innerHTML=`<thead><tr><th>Method</th>${SUITES.map(s=>`<th>${s}</th>`).join("")}</tr></thead><tbody>`+methods.map(m=>`<tr><td class="mono">${esc(m)}</td>`+SUITES.map(s=>{
+  const c=S.cells.get(sid(m+"__"+s));if(!c)return `<td><span class="sub" style="font-size:13px">–</span></td>`;
+  const st=c.status||"not_run",J=num(c.jobs),F=num(c.finished);
+  const lab=(CS.find(x=>x[0]===st)||[st,st])[1];
+  return `<td><button type="button" class="cell c-${esc(st)}" data-c="${esc(c._id)}" title="${esc(lab)}">${esc(lab)}${J?`<small>${F}/${J} jobs</small>`:""}</button></td>`}).join("")+`</tr>`).join("")+"</tbody>";
+ const ok=cells.filter(c=>c.status==="matches").length;
+ $("r-rep").textContent=`${ok}/${cells.length}`;
+ $("m-sum").textContent=`${ok} match, ${cells.filter(c=>c.status==="deviates").length} deviate, ${cells.filter(c=>c.status==="complete").length} awaiting a check`;
+}
+$("mx").addEventListener("click",e=>{const b=e.target.closest("[data-c]");if(b)editCell(b.dataset.c)});
+function editCell(id){
+ const c=S.cells.get(id);if(!c)return;
+ openDlg(`<h2>${esc(c.method)} · ${esc(c.suite)}</h2><p class="sub mono" style="font-size:13px">${num(c.finished)}/${num(c.jobs)} jobs finished · ${(num(c.progress)*100).toFixed(1)}% of steps</p>
+  <label for="c-s">Status</label><select id="c-s" name="status">${opts(CS,c.status||"not_run")}</select>
+  <div class="grid2"><div><label for="c-p">Paper result</label><input id="c-p" name="paper" value="${esc(c.paper||"")}" placeholder="e.g. median 0.99"></div>
+  <div><label for="c-o">Our result</label><input id="c-o" name="ours" value="${esc(c.ours||"")}"></div></div>
+  <label for="c-n">Notes</label><textarea id="c-n" name="note">${esc(c.note||"")}</textarea>`,
+  d=>put("cells/"+id,{...strip(c),status:d.status,paper:d.paper,ours:d.ours,note:d.note,updated:today()}));
+}
+
+/* ---------- log ---------- */
+function drawLog(){
+ const es=[...S.log.values()].sort((a,b)=>String(b.at||"").localeCompare(String(a.at||"")));
+ $("l-count").textContent=es.length?`${es.length} entries`:"";
+ $("entries").innerHTML=es.length?es.map(e=>`<div class="entry"><time>${esc(e.at||"")}<br><span class="k-${esc(e.kind)}">${esc(e.kind||"note")}</span></time><p>${esc(e.text)}</p><button class="small" type="button" data-l="${esc(e._id)}" aria-label="Delete entry">Delete</button></div>`).join(""):'<p class="empty">No entries yet.</p>';
+}
+$("lf").addEventListener("submit",async e=>{e.preventDefault();const t=$("lt").value.trim();if(!t)return;
+ const id=Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,6);
+ if(await put("log/"+id,{text:t,kind:$("lk").value,at:today()}))$("lt").value=""});
+$("entries").addEventListener("click",e=>{const b=e.target.closest("[data-l]");if(!b)return;const x=S.log.get(b.dataset.l);if(x)del("log/"+b.dataset.l,strip(x))});
+
+/* ---------- import ---------- */
+$("ib").addEventListener("click",async()=>{
+ let d;try{d=JSON.parse($("ij").value)}catch{ $("imsg").textContent="That isn't valid JSON.";return}
+ if(!d||!Array.isArray(d.sweeps)){$("imsg").textContent="Expected the output of usrl-status.";return}
+ $("ib").disabled=true;$("imsg").textContent="Importing…";let n=0;
+ for(const s of d.sweeps){if(!s||!s.name)continue;const id=sid(s.name),old=S.sweeps.get(id);
+  const counts={jobs:num(s.jobs),finished:num(s.finished),running:num(s.running),stale:num(s.stale),not_started:num(s.not_started),progress:num(s.progress)};
+  let status=old?.status||"planned";
+  if(counts.finished===counts.jobs&&counts.jobs>0)status="done";else if(counts.running>0&&["planned","submitted"].includes(status))status="running";
+  const next={...(old?strip(old):{purpose:"",coreHours:""}),name:String(s.name),file:String(s.file||old?.file||""),...counts,status,updated:today()};
+  if(await put("sweeps/"+id,next))n++}
+ for(const p of (d.pairs||[])){if(!p||!p.method||!p.suite)continue;const id=sid(p.method+"__"+p.suite),old=S.cells.get(id);
+  const counts={jobs:num(p.jobs),finished:num(p.finished),running:num(p.running),progress:num(p.progress)};
+  let status=old?.status||"not_run";
+  if(!["matches","deviates"].includes(status)){if(counts.jobs&&counts.finished===counts.jobs)status="complete";else if(counts.running||counts.finished)status="running";}
+  if(await put("cells/"+id,{...(old?strip(old):{order:99,paper:"",ours:"",note:""}),method:String(p.method),suite:String(p.suite),...counts,status,updated:today()}))n++}
+ await put("meta/status",{generated:String(d.generated||""),imported:today()});
+ $("ib").disabled=!canWrite;$("imsg").textContent=`Updated ${n} records.`;$("ij").value="";
+});
+
+/* ---------- copy ---------- */
+document.addEventListener("click",async e=>{const b=e.target.closest("[data-copy]");if(!b)return;
+ try{await navigator.clipboard.writeText(b.dataset.copy);toast("Copied")}catch{toast("Copy isn't allowed here; select the text instead")}});
+
+function drawMeta(){const m=S.meta;$("i-last").textContent=m?`Last import ${m.imported||""}${m.generated?` (generated ${m.generated.replace("T"," ")})`:""}`:"Never imported"}
+function drawAll(){drawScale();drawAreas();drawBoard();drawSweeps();drawMatrix();drawLog();drawMeta();setRO()}
+drawAll();
+
+/* ---------- data ---------- */
+(async()=>{
+ const banner=$("banner");
+ const timer=setTimeout(()=>{banner.style.display="block";banner.textContent="Saved data can't be reached yet; what you see may be out of date."},10000);
+ try{db=await window.claude?.use?.("db")}catch{db=null}
+ if(!db){clearTimeout(timer);banner.style.display="block";banner.textContent="Saved data isn't available in this view, so the board is empty and changes can't be saved. Open the page on claude.ai while signed in.";canWrite=false;setRO();return}
+ try{const u=await window.claude.use("user");const w=u&&u.can?await u.can("data.write"):null;if(w===false){canWrite=false;setRO()}}catch{}
+ const subs=[["tasks","tasks",drawBoard],["milestones","ms",drawScale],["sweeps","sweeps",drawSweeps],["cells","cells",drawMatrix],["log","log",drawLog]];
+ for(const [col,key,draw] of subs){
+  db.collection(col).onSnapshot(snap=>{
+   if(!snap.metadata.fromCache){clearTimeout(timer);banner.style.display="none"}
+   const m=new Map();for(const d of snap.docs){const v=d.data();if(v)m.set(d.id,{...v,_id:d.id})}S[key]=m;draw();
+  },err=>{clearTimeout(timer);banner.style.display="block";banner.textContent="Lost the connection to saved data ("+(err&&err.code||"error")+")."});
+ }
+ db.doc("meta/status").onSnapshot(s=>{S.meta=s.exists?s.data():null;drawMeta()},()=>{});
+})();
+}
+</script>
+</body>
+</html>

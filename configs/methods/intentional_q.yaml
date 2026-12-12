@@ -1,0 +1,36 @@
+# Intentional Q(lambda) (Sharifnassab et al., arXiv 2604.19033, ICML 2026): Watkins
+# Q(lambda) with the intentional-update optimizer -- RMSProp-preconditioned trace
+# step whose size alpha = eta / sqrt(sigma_bar <z, rho z>) makes each update move q by
+# about eta of the (adaptively clipped) TD error.  Traces cleared after the update
+# on episode end or when the action just used was non-greedy (stream-x 2024 rule).
+# Reward trace cleared on termination only.  eta = 0.25; MinAtar epsilon fraction 0.2
+# (code; the paper says 0.05).
+agent: stream_q
+source: "sharifnassab/Intentional_RL: optimizer.py, intentional_q_minatar.py, intentional_q_atari.py"
+common:
+  act_first: false        # a' chosen after the update (2024 order)
+  trace_cut: after
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: intentional
+  optimizer_kwargs: {glob: {eta: 0.25}}
+  init: sparse_2024
+  sparsity: 0.9
+  layer_norm: true
+  activation: leaky_relu
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  reward_scaling: "2024"
+  reward_reset_on_truncation: false
+  bootstrap_on_truncation: true
+suites:
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128], exploration_fraction: 0.2, bootstrap_on_truncation: false}
+    total_steps: 5000000
+  atari:
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05}
+    total_steps: 50000000
+  classic:   # not in the paper: generic settings, untuned
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000

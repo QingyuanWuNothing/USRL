@@ -1,0 +1,22 @@
+# Batch reference: CleanRL SAC defaults (replay 1e6, batch 256, 5000 random
+# warm-up steps, delayed actor updates every 2 steps).  This is the "SAC (1e6)"
+# reference of stream-x v3 Fig. 1b/1c.  Memory: the replay buffer lives in the
+# agent state, about 2 * 1e6 * obs_dim floats per seed.
+agent: sac
+source: "CleanRL sac_continuous_action.py defaults"
+common:
+  gamma: 0.99
+  hidden: [256, 256]
+  buffer_size: 1000000
+  batch_size: 256
+  learning_starts: 5000
+  q_lr: 1.0e-3
+  policy_lr: 3.0e-4
+  policy_frequency: 2
+  target_network_frequency: 1
+  tau: 0.005
+  autotune: true
+  bootstrap_on_truncation: true
+suites:
+  mujoco: {total_steps: 5000000}
+  dmc: {total_steps: 5000000}

@@ -1,0 +1,31 @@
+# "Stream barrier" baseline: Watkins Q(lambda) with a deep network and none of
+# the stream-x ingredients (plain trace SGD, dense init, no LayerNorm, no
+# observation/reward normalization).  Tune agent.optimizer_kwargs.lr per task.
+agent: stream_q
+source: "classic Q(lambda) baseline as described in arXiv 2410.14606"
+common:
+  act_first: true         # a' chosen before the update (2026 order)
+  trace_cut: after
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: sgd
+  optimizer_kwargs: {lr: 1.0e-4}
+  init: dense
+  layer_norm: false
+  activation: relu
+  normalize_obs: false
+  reward_scaling: null
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  exploration_fraction: 0.2
+suites:
+  classic:
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  atari:
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05}
+    total_steps: 50000000

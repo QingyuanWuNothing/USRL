@@ -1,0 +1,357 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo.svg" alt="USRL: Unified Streaming Reinforcement Learning" width="430">
+  </picture>
+</p>
+
+# USRL: Unified Streaming Reinforcement Learning
+
+A JAX benchmark for **streaming deep reinforcement learning**: agents that learn
+from one transition at a time, with no replay buffer, no batch updates and no
+target networks. It has two goals:
+
+1. **Replicate existing methods faithfully.** Stream-X (Elsayed, Lupu, Vasan &
+   Mahmood, arXiv 2410.14606) is implemented in both its 2024 (v1/v2, ObGD) and
+   2026 (v3, StreamingOptimizer) forms. Each detail of the official code that
+   affects learning is a config flag, so the paper's behaviour can be reproduced.
+2. **Evaluate new methods under one protocol.** The same environments, preprocessing,
+   seeds, logging, normalization and aggregate statistics (IQM, median, mean and
+   optimality gap with stratified-bootstrap CIs, probability of improvement,
+   coverage counts) apply to every method. A new method is one agent class plus
+   one YAML preset.
+
+The literature survey that motivates this lives in
+[`docs/survey.md`](docs/survey.md); the framework behind the code is in
+[`docs/unified_framework.md`](docs/unified_framework.md).
+
+## Install
+
+Requires Python 3.10–3.12. `dm_control`'s `labmaze` has no wheel for 3.13.
+
+```bash
+uv venv --python 3.11 .venv
+```
+
+```bash
+source .venv/bin/activate
+```
+
+```bash
+uv pip install -e ".[all,dev]" matplotlib
+```
+
+On headless machines `MUJOCO_GL=disable` is set automatically for DM Control.
+
+## Quick start
+
+```bash
+# one method, one task, 4 seeds (seeds are vmapped inside one process)
+usrl-run --method stream_q_2026 --env CartPole-v1 --seeds 0-3 --total-steps 50000
+
+# override any hyperparameter or env setting
+usrl-run --method stream_ac_2026 --env HalfCheetah-v4 --seeds 0-9 \
+    --set agent.entropy_coeff=0.02 --set agent.v_optimizer_kwargs.lr=1e-4
+
+# a whole sweep, locally (N jobs in parallel) or as a Slurm job array
+usrl-sweep sweeps/smoke.yaml --local 3
+usrl-sweep sweeps/replicate_2026_minatar.yaml            # writes submit.sbatch + jobs.txt
+usrl-sweep sweeps/replicate_2026_minatar.yaml --submit   # ... and calls sbatch
+
+# random-policy anchors (needed for normalized scores), then the report
+usrl-sweep sweeps/random_baselines.yaml --submit
+usrl-analyze results --out report --compare stream_q_2026 stream_sarsa_2026
+```
+
+`usrl-analyze` writes per-task tables, normalized scores, `aggregate.csv`
+(IQM / median / mean / optimality gap with 95% CIs), `coverage.csv`, learning
+curves and an aggregate plot.
+
+### Tracking progress
+
+```bash
+usrl-status sweeps/*.yaml > status.json   # finished / running / stale jobs per sweep and per method x suite
+```
+
+`tools/control_room.html` is the project control room (task board, milestones,
+experiments, replication matrix, decision log). It is published as a private
+Claude artifact; paste the `usrl-status` JSON into its *Import status*
+panel to refresh sweep progress and the replication matrix.
+
+## What is in the box
+
+### Methods (`configs/methods/`)
+
+| Preset | Algorithm | Source of every default | Suites |
+|---|---|---|---|
+| `stream_q_2026`, `stream_sarsa_2026` | Stream Q(λ) / SARSA(λ), StreamingOptimizer, ERK sparse init 95% | official code, `2026` branch; arXiv v3 | classic, minatar, atari |
+| `stream_ac_2026` | Stream AC(λ), discrete and Gaussian | same | classic, mujoco, dmc, minatar, atari |
+| `stream_rac_2026` | Stream-RAC (streaming SAC-like, no target net) | same | mujoco, dmc |
+| `stream_q_2024`, `stream_sarsa_2024`, `stream_ac_2024` | ObGD (κ=2/3), per-layer sparse init 90%, time feature | official code, `2024` branch; arXiv v1/v2 | classic, mujoco, dmc, minatar, atari |
+| `q_lambda_classic`, `ac_lambda_classic` | Q(λ)/AC(λ) without any Stream-X ingredient (2024 paper's classic baselines) | arXiv 2410.14606 v1 | all |
+| `iac` | **IAC**: AC(λ) by plain SGD, no Stream-X ingredient; default λ=0, step sizes 1e-4 | arXiv v3 App. E.1/E.4 | classic, minatar, atari, mujoco, dmc |
+| `q_learning` | one-step Q-learning by plain SGD, no Stream-X ingredient; default step size 3e-4 | arXiv v3 App. E.1/E.3 | classic, minatar, atari |
+| `dqn1` | **DQN1**: CleanRL DQN, replay 1, batch 1, update every step, hard target copy every 1000 steps; reward-sign clipping and /255 on Atari | arXiv v3 App. E.1/E.3 | classic, minatar, atari |
+| `sac1` | **SAC1**: CleanRL SAC, replay 1, batch 1, twin critics + Polyak targets, auto-entropy, actor lr = 0.3·critic lr | arXiv v3 App. E.1/E.4 | mujoco, dmc |
+| `ppo1` | **PPO1**: CleanRL PPO, rollout 1, 1 minibatch, 1 epoch, 64×64 tanh, gymnasium obs/reward normalization clipped to ±10 | arXiv v3 App. E.1/E.4 | classic, mujoco, dmc |
+| `sac` | CleanRL SAC defaults (replay 1e6, batch 256): the batch reference | CleanRL | mujoco, dmc |
+| `random` | uniform random policy (normalization anchor) | — | all |
+
+Follow-up streaming methods (implemented and smoke-tested; not yet replicated against
+the papers' curves). "Inferred" choices where a paper leaves details open are listed in
+each preset's header comment.
+
+| Preset | Algorithm | Source of every default | Suites |
+|---|---|---|---|
+| `qrc_lambda` | **QRC(λ)**: Watkins gradient-TD Q(λ) with an h net and TDC correction, SGD (α_q 1e-4, α_h 1e-5), weight regularizer β=1 (`beta_reg: 0` → QC(λ)) | esraaelelimy/gtd_algos; arXiv 2507.09087 | classic, minatar, atari |
+| `q_lambda_fsd`, `qrc_lambda_fsd` | **Q(λ)-FSD / QRC(λ)-FSD**: per-parameter FSD step sizes inside the traces, trace cut before adding an exploratory step, output regularizer | arXiv 2611.29178 Alg. 5/6 (no code) | classic, minatar, atari |
+| `ac_lambda_fsd`, `arc_lambda_fsd` | **AC(λ)-FSD / ARC(λ)-FSD**: FSD actor-critic, untraced EMA entropy bonus; ARC uses a TDRC(λ) critic | arXiv 2611.29178 Alg. 2/4 (no code) | classic, minatar, atari, mujoco, dmc |
+| `intentional_q`, `intentional_ac` | **Intentional updates**: RMSProp-preconditioned trace step with α = η/√(σ̄⟨z,ρz⟩), adaptive δ clipping, actor δ normalization (`intentional` / `intentional_policy` operator presets) | sharifnassab/Intentional_RL; arXiv 2604.19033 | classic, minatar, atari / all five |
+| `aq_lambda` | **AQ(λ)**: Q(λ) with an RMS (decay γλ) of the gradient outside the trace, δ clipped to ±1 (`aq_lambda` operator preset) | "Revisiting Adam for streaming RL" Alg. 1 (no code) | classic, minatar, atari |
+| `stream_dqn_adam`, `stream_c51_adam` | **Streaming DQN / C51**: one-sample Q-learning (SmoothL1 or C51 cross-entropy, 200 atoms) with Adam β=(0.999, 0.999), no replay or target net | same paper, Table 2 | classic, minatar, atari |
+| `avg` | **AVG**: one-sample SAC-like actor-critic, penultimate normalization, σ_δ-scaled TD loss, Adam; per-task hyperparameters (paper Table 6) | gauthamvasan/avg; arXiv 2411.15370 | mujoco, dmc |
+| `s2ac`, `sdac` | **S2AC / SDAC**: single Q critic by ObGD + traces, actor by Adam without traces; S2AC entropy α = α0/σ_r, SDAC target-policy noise | arXiv 2603.08588 Alg. 5/6 (no code) | mujoco, dmc |
+| `diff_stream_q`, `diff_stream_ac` | **Differential Stream Q(λ)/AC(λ)**: reward centering for episodic tasks, learned bias b with terminal uncentered value 0 (`reward_center_eta`, any stream_q/stream_ac preset) | arXiv 2605.04368 (no code) | classic, minatar, atari / all five |
+| `popart_stream_q`, `popart_stream_ac` | **PopArt Stream Q(λ)/AC(λ)**: the Differential paper's baseline; PopArt-normalized Q/V head (output-preserving rescale of the head and its trace), no reward scaling, β = 3e-4 inferred (`popart_beta`, any stream_q/stream_ac preset) | arXiv 2605.04368 Sec. 5 (no details; standard PopArt) | classic, minatar, atari / all five |
+
+Every method declares every suite its action space allows: action-value methods the three
+discrete suites, state-value actor-critics all five, Q-critic actor-critics (`stream_rac_2026`,
+`avg`, `s2ac`, `sdac`) the two continuous ones. Suite blocks marked "not in the paper" in a
+preset use generic, untuned settings.
+
+A suite in a preset may set per-task values under `envs: {<env_id>: {agent: ...}}`
+(used by `avg` and `s2ac`).
+
+### Benchmarks (`configs/suites/`)
+
+| Suite file | Tasks |
+|---|---|
+| `minatar5.yaml` | the 5 MinAtar games |
+| `mujoco10.yaml`, `dmc40.yaml` | the 50 continuous-control tasks of stream-x v3 (Table 2) |
+| `atari58.yaml` | the 58 Atari games of stream-x v3 (Table 2), `NoFrameskip-v4` |
+| `classic3.yaml`, `dev5_control.yaml` | cheap development sets |
+
+### Code layout
+
+```
+usrl/
+  core/
+    agent.py       Agent base: preprocessing and the ONE update template (signal -> terms -> operator -> next action)
+    signals.py     block 1: backups (max, sampled, expected), value maps (differential, PopArt), the TD error
+    operator.py    block 3: the five-stage update operator; every optimizer is a preset of it
+  agents/
+    q.py               stream_q, stream_c51        action values, discrete actions
+    actor_critic.py    stream_ac                   state-value critic, likelihood-ratio actor
+    q_actor_critic.py  stream_rac, avg, s2ac       action-value critic, reparameterized actor
+    gradient_td.py     stream_qrc, stream_arc      critics with a gradient-TD correction (helper net h)
+    baselines.py       dqn, sac, ppo, random       reference agents outside the framework
+  nets.py          MLP / MinAtar CNN / Atari CNN, parameter-free LayerNorm, sparse and orthogonal inits
+  normalizers.py   observation normalization and reward scaling (2024, 2026, gymnasium variants)
+  envs/            suite adapters (classic, MuJoCo, DMC, MinAtar, Atari) and the seed-vectorized VecEnv
+  runner.py        training loop: vmapped over seeds, one jitted call per env step, checkpoint/resume
+  slurm.py         sweep expansion -> Slurm job arrays (or local pool); skips finished jobs
+  analysis/        loading, run scores, normalization, IQM/median/mean/PoI with bootstrap CIs, plots
+configs/methods/   one YAML per method      configs/suites/  task lists      sweeps/  experiment definitions
+tests/             components vs. NumPy ports of the official code; agent semantics; closed-form checks;
+                   `pytest -m smoke` runs every preset on every suite it supports
+```
+
+28 of the 33 presets are configurations of five agent classes; a preset reads as a list
+of the framework's choices:
+
+| Preset | Agent | What distinguishes it in the YAML |
+|---|---|---|
+| `stream_q_2026` / `_2024` | `stream_q` | `act_first: true/false`, operator `streaming_v3` / `obgd` |
+| `stream_sarsa_*` | `stream_q` | `backup: sampled` |
+| `q_lambda_classic`, `q_learning` | `stream_q` | operator `sgd`, no normalization, dense init |
+| `intentional_q`, `aq_lambda`, `q_lambda_fsd` | `stream_q` | operator `intentional` / `aq_lambda` / `fsd` |
+| `stream_dqn_adam` | `stream_q` | operator `adam` with `error: clip` (= Smooth-L1), no trace |
+| `diff_stream_*`, `popart_stream_*` | `stream_q` / `stream_ac` | `reward_center_eta` / `popart_beta` |
+| `stream_ac_*`, `iac`, `ac_lambda_classic`, `intentional_ac`, `ac_lambda_fsd` | `stream_ac` | operators; `entropy: trace/ema` |
+| `stream_rac_2026`, `avg`, `s2ac`, `sdac` | `stream_rac`, `avg`, `s2ac` | policy parameterization, operators |
+| `qrc_lambda`, `qrc_lambda_fsd`, `arc_lambda_fsd` | `stream_qrc`, `stream_arc` | gradient-TD critic step |
+
+`dqn1` with a 10k buffer reaches ≈365 on CartPole in 60k steps.
+
+## Design
+
+* **One seed = one independent learner.** Each seed has its own environment,
+  parameters, optimizer traces and normalizer statistics. Seeds are batched with
+  `jax.vmap` for throughput only; nothing is shared between them.
+* **Agents are pure functions of an explicit state.** The runner calls
+  `observe → update → (reset_obs → act)` for each step (see `core/agent.py`).
+* **Every streaming method runs the same `update`.** `Agent.update` is one template:
+  build the transition, compute the signal (TD error and trace-cut rule), build one
+  term per estimator (a gradient and the signal that multiplies it), apply each
+  estimator's operator, choose the next action. A method only fills in those hooks, so
+  two methods can be compared hook by hook, and a breakpoint or a log line in the
+  template covers all of them. Every method logs `abs_td`, `value` and, per estimator,
+  `<name>_step_size` and `<name>_trace_l1`.
+* **Everything a paper changed is a config key**, not a fork: `backup`, `act_first`,
+  `trace_cut`, `optimizer` (+ stage overrides), `init`, `reward_scaling`,
+  `time_feature`, `bootstrap_on_truncation`, `obs_norm_shared_axis` / `obs_norm_mode`.
+  Ablations are one-line overrides; see `sweeps/ablation_2026_minatar.yaml`.
+* **Results are plain CSV/JSON** (`config.json` with git commit and Slurm IDs,
+  `episodes.csv`, `diagnostics.csv` with interval means of TD error, step sizes,
+  entropy, …, and `status.json`), so any analysis tool can read them.
+
+## Building a new method
+
+Ordered from least to most code. Each recipe is checked by the smoke test
+(`pytest -m smoke -k <preset>`) once the preset exists.
+
+**1. A new combination: YAML only.** Every stage of the update operator can be set from
+a preset or the command line. FSD's per-weight scale inside the trace with ObGD's
+overshoot bound and δ clipping, on Stream Q(λ):
+
+```bash
+usrl-run --method stream_q_2024 --env MinAtar/Breakout-v1 --seeds 0-3 \
+    --set agent.optimizer=fsd --set 'agent.optimizer_kwargs={lr: 1.0, glob: {kind: obgd, kappa: 2.0}, error: [{kind: clip, c: 1.0}]}'
+```
+
+Other one-line changes: `agent.backup=expected`, `agent.act_first=false`,
+`agent.trace_cut=before`, `agent.popart_beta=3e-4`, `agent.reward_center_eta=1.0`,
+`agent.entropy=ema`, `agent.q_optimizer=intentional` on `stream_rac_2026`.
+
+**2. A new step-size rule: one function in `core/operator.py`.** A stage is
+`make(**kwargs) -> (init(params), apply(state, ctx))`; `ctx` holds the gradient `g`,
+signal `delta`, trace `z`, raw update `u`, outer scale `D`, step count `t`.
+
+```python
+@register(GLOBAL, "my_bound")                 # INNER / OUTER / GLOBAL / ERROR
+def my_bound(kappa: float = 2.0):
+    def apply(state, ctx):
+        return state, 1.0 / (1.0 + kappa * jnp.abs(ctx["delta"]) * _l1_div(ctx["z"], ctx["D"]))
+    return _no_state, apply
+```
+
+Use it with `optimizer_kwargs: {glob: {kind: my_bound}}` in any preset, for any estimator.
+
+**3. A new Bellman operator: one function in `core/signals.py`.**
+
+```python
+@register_backup("softmax")
+def backup_softmax(q2, a2, eps):              # q2 = Q(s′, ·)
+    return jnp.sum(jax.nn.softmax(q2) * q2)
+```
+
+Then `agent.backup=softmax`. A new target normalization is a branch in `td_error`,
+which `stream_q`, `stream_ac` and the Q-critic actor-critics all call.
+
+**4. A new architecture: `nets.make_netdef`.** Add an `arch` name there; every agent
+builds its networks through `Agent.make_net`, so `agent.arch=<name>` selects it.
+
+**5. A new estimator or signal: subclass an agent and override one hook.**
+
+```python
+# usrl/agents/my_method.py   (import it in agents/__init__.py)
+@register_agent("my_q")
+class MyQ(StreamQ):
+    def signal(self, state, tr, a2, key):                 # block 1: change δ or the trace-cut rule
+        state, sig = super().signal(state, tr, a2, key)
+        return state, sig._replace(delta=jnp.tanh(sig.delta))
+
+    def terms(self, state, tr, sig, key):                 # block 2: change what each estimator follows
+        return state, {"q": Term(sig.aux, sig.delta, sig.reset, sig.rho)}, {}
+```
+
+`self.add(name, self.make_net(heads), self.make_op(name))` in `__init__` declares another
+estimator; its parameters appear in `state[name]`, and `terms` decides what it learns from.
+Preprocessing, initialization, the value maps and logging are inherited.
+
+## Fidelity to the official implementation
+
+Checked by `pytest` (43 tests; the baseline checks are in `tests/test_baselines.py`). Each of the following matches a NumPy
+transcription of the official PyTorch code to about 1e-10:
+
+- ObGD, AdaptiveObGD and StreamingOptimizer, including resets and multiple parameter groups
+- Welford normalization, with and without shared frame statistics
+- Both reward-scaling variants
+- ERK layer sparsities and per-row zero counts
+- LayerNorm semantics
+- Q(λ) trace resets and ε-counter behaviour at episode ends
+- The `AddTimeInfo` lag
+- Adam (both β₁ = 0.9 and 0) against the `torch.optim.Adam` update rule
+- gymnasium `RunningMeanStd`/`NormalizeObservation` and `NormalizeReward`, compared
+  directly with gymnasium's own classes
+- DQN/SAC update timing (`learning_starts`, target sync), SAC action rescaling, and
+  PPO1's one-epoch identity (ratio = 1, so the clipping coefficient cannot change an update)
+
+Known differences:
+
+1. **Random number streams differ** (JAX instead of torch/NumPy), so replication is
+   statistical, not bitwise.
+2. **Atari runs in float32 by default.** The official 2026 Atari scripts use float64.
+   `--set x64=true` restores it at roughly 3× the cost.
+3. **Library versions are newer** than the official `requirements.txt`: gymnasium 1.x
+   vs 0.29, ale-py 0.12 vs 0.8, mujoco 3.x vs 2.3.7. MuJoCo `-v4` dynamics and ALE
+   behaviour can shift slightly across versions. Pin the old versions if you need
+   exact parity.
+4. **The Atari wrappers and DMC adapter are re-implemented here** (stable-baselines3
+   semantics; no shimmy). DMC observations are flattened in key order.
+5. **The 2024 Atari scripts reset traces only on `terminated`.** Here traces also
+   reset on truncation. This only matters if you add an Atari time limit, which the
+   official setup does not have.
+6. **Atari episode length is counted in frames,** as in the official scripts.
+   Returns are full-game scores, even though the agent sees a termination at each
+   life loss.
+7. **The batch baselines are JAX ports of CleanRL,** not CleanRL itself. Network
+   initialization follows PyTorch defaults (orthogonal for PPO), and the losses,
+   update order and Adam rule match. DQN1 on Atari uses this repository's Atari
+   wrappers, plus reward-sign clipping and /255 inside the agent, as in the paper.
+8. **PPO is implemented only for one-transition rollouts.** Longer rollouts need a
+   multi-epoch update every `num_steps` steps, and `vmap` over seeds would run it on
+   every step. The PPO (2048) batch reference of Fig. 1b is therefore not included.
+
+No full-scale replication has been run yet. The table below is what to expect
+once it is.
+
+## Throughput and resources (CPU)
+
+Agent update throughput measured on this development container. Environment stepping
+is extra (Atari ≈ 0.7 ms per agent step).
+
+| Workload | Best layout | Seed-steps/s |
+|---|---|---|
+| MuJoCo/DMC Stream-AC (MLP 128×2) | 10 seeds vmapped, 1–2 cores | ≈ 8,000 |
+| MinAtar Stream-Q (CNN) | 10 seeds vmapped, 4 cores | ≈ 2,000 |
+| Atari Stream-Q (CNN) | **1 seed per core** (vmapping does not help) | ≈ 480 |
+| Atari DQN1, including env | 1 seed per core | ≈ 360 |
+| MuJoCo SAC1 / PPO1 / IAC, including env | 10 seeds vmapped, 1 core | ≈ 960 / 6,900 / 4,900 |
+
+Rough cost of the full stream-x v3 protocol at 30 seeds:
+
+- **MinAtar:** about 1 day per game on a 4-core job.
+- **Control:** a few hours per task.
+- **Atari:** about 40 core-hours per (method, game, seed), i.e. ≈ 70k core-hours
+  per method for 58 games × 30 seeds.
+
+- **Streaming baselines** (single-core measurements above): tuning ≈ 2.6k / 0.4k / 0.5k
+  core-hours for SAC1 / PPO1 / IAC and ≈ 13k for DQN1; the 30-seed final runs
+  ≈ 2.2k / 0.3k / 0.4k core-hours for SAC1 / PPO1 / IAC and ≈ 70k for DQN1.
+
+The sweep files encode these layouts.
+
+## Roadmap
+
+1. Run `sweeps/replicate_2026_minatar.yaml` and `replicate_2026_control50.yaml`,
+   compare against the v3 paper's curves, then Atari.
+2. Run the baseline tuning sweeps, then `baselines_control` / `baselines_atari`.
+   Still to add: Stream TD(λ) prediction, and PPO with long rollouts.
+3. Follow-up methods are implemented (table above) and share one code structure.
+   Next: replicate each against its paper's curves.
+4. Add long non-stationary task streams (switching tasks or dynamics) for plasticity
+   studies.
+
+## Author
+
+Qingyuan Wu (<qingyuanwu4work@gmail.com>)
+
+## Attribution
+
+The Stream-X algorithms and their default hyperparameters come from Elsayed, Lupu,
+Vasan & Mahmood, *Streaming Deep Reinforcement Learning Finally Works*
+(arXiv 2410.14606) and its official code
+(github.com/mohmdelsayed/streaming-drl, CC BY-NC 4.0). This repository is an
+independent JAX re-implementation; please cite the original paper when you use
+these presets.

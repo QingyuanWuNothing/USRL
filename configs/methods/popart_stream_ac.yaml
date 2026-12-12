@@ -1,0 +1,40 @@
+# PopArt Stream AC(lambda): baseline of De Asis, Elsayed, He (arXiv 2605.04368, RLC 2026).
+# Stream AC(lambda) 2024 (ObGD lr 1, kappa_pi 3, kappa_v 2, entropy 0.01) with a PopArt
+# critic (mu, sigma from EMAs of the unnormalized target; head and its trace rescaled to
+# preserve outputs); the normalized TD error drives critic and actor; NO reward scaling.
+# beta = 3e-4 inferred (sweep {1e-4, 3e-4, 1e-3}).  No official code.
+agent: stream_ac
+source: "arXiv 2605.04368 Sec. 5 (PopArt baseline), App. B; base mohmdelsayed/streaming-drl@2024"
+common:
+  gamma: 0.99
+  lamda: 0.8
+  entropy_coeff: 0.01
+  optimizer: obgd
+  pi_optimizer_kwargs: {lr: 1.0, glob: {kappa: 3.0}}
+  v_optimizer_kwargs: {lr: 1.0, glob: {kappa: 2.0}}
+  popart_beta: 3.0e-4
+  init: sparse_2024
+  sparsity: 0.9
+  arch: mlp
+  hidden: [128, 128]
+  reward_scaling: null
+  bootstrap_on_truncation: false
+suites:
+  mujoco:
+    agent: {time_feature: true}   # flat observations only
+    env: {clip_action: true}
+    total_steps: 2000000
+  dmc:
+    agent: {time_feature: true}   # flat observations only
+    env: {clip_action: true}
+    total_steps: 2000000
+  classic:   # not in the paper: generic settings, untuned
+    agent: {arch: mlp, hidden: [128, 128], time_feature: true}
+    env: {max_episode_steps: 10000}
+    total_steps: 500000
+  minatar:   # not in the paper: generic settings, untuned
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  atari:   # not in the paper: generic settings, untuned
+    agent: {arch: atari_cnn, hidden: [256], obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 50000000
