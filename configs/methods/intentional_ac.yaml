@@ -30,6 +30,8 @@ suites:
     env: {clip_action: true}
     total_steps: 5000000
   classic:   # not in the paper: generic settings, untuned
+    envs:
+      CartPole-v1: {agent: {gradient_barrier: pi}}
     agent: {arch: mlp, hidden: [128, 128]}
     env: {max_episode_steps: 1000}
     total_steps: 500000

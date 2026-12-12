@@ -165,6 +165,7 @@ class Agent:
 
     def __init__(self, cfg: dict, spec: EnvSpec):
         self.cfg = dict(cfg)
+        self.gradient_barrier = cfg.get("gradient_barrier")
         self.spec = spec
         self.gamma = float(cfg.get("gamma", 0.99))
         self.normalize_obs = bool(cfg.get("normalize_obs", True))
@@ -205,6 +206,8 @@ class Agent:
         return from_preset(c.get(f"{name}_optimizer", c.get("optimizer", default)), defaults=defaults, **kw)
 
     def init_learner(self, key) -> dict:
+        if self.gradient_barrier is not None and self.gradient_barrier not in self.ops:
+            raise ValueError(f"gradient_barrier must name a configured update operator: {list(self.ops)}")
         names = list(self.nets)
         scheme = self.cfg.get("init", "sparse_2026")
         if scheme == "orthogonal":
@@ -269,7 +272,9 @@ class Agent:
     def apply(self, state, terms: dict):
         info = {}
         for name, t in terms.items():
-            params, opt, i = self.ops[name].update(state[name + "_opt"], state[name], t.grad, t.delta, t.reset, t.rho, t.extra)
+            # A static, per-estimator XLA fusion boundary inside the compiled update.
+            grad = jax.lax.optimization_barrier(t.grad) if name == self.gradient_barrier else t.grad
+            params, opt, i = self.ops[name].update(state[name + "_opt"], state[name], grad, t.delta, t.reset, t.rho, t.extra)
             state = dict(state, **{name: params, name + "_opt": opt})
             info[name + "_step_size"], info[name + "_trace_l1"] = i["step_size"], i["trace_l1"]
         return state, info

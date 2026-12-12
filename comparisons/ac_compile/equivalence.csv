@@ -1,0 +1,7 @@
+run,seed,episodes_exact,diagnostics_close,carry_and_acc_close,max_abs_float_difference
+probe,0,True,True,True,5.7220458984375e-06
+cli,0,True,True,True,5.7220458984375e-06
+probe,1,True,True,True,9.5367431640625e-06
+cli,1,True,True,True,9.5367431640625e-06
+probe,2,True,True,True,5.7220458984375e-06
+cli,2,True,True,True,5.7220458984375e-06

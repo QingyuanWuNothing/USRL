@@ -94,6 +94,8 @@ experiments, replication matrix, decision log). It is published as a private
 Claude artifact; paste the `usrl-status` JSON into its *Import status*
 panel to refresh sweep progress and the replication matrix.
 
+On CartPole, `stream_ac_2024`, `stream_ac_2026`, `ac_lambda_classic` and `intentional_ac` enable the actor gradient boundary (`pi`) by default. `stream_q_2026` and `stream_sarsa_2026` enable the action-value boundary (`q`). Pass `--set agent.gradient_barrier=null` to disable it. [H100 measurements and numerical checks](comparisons/ac_compile/README.md).
+
 ### Official implementation comparisons on IRIDIS X
 
 The following upstream revisions contain the author implementations corresponding to 11 USRL presets.

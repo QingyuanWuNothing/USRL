@@ -15,7 +15,12 @@ common:
   normalize_obs: false
   reward_scaling: null
 suites:
-  classic: {agent: {arch: mlp, hidden: [128, 128]}, env: {max_episode_steps: 1000}, total_steps: 500000}
+  classic:
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+    envs:
+      CartPole-v1: {agent: {gradient_barrier: pi}}
   mujoco: {agent: {arch: mlp, hidden: [128, 128]}, total_steps: 5000000}
   dmc: {agent: {arch: mlp, hidden: [128, 128]}, total_steps: 5000000}
   minatar: {agent: {arch: minatar_cnn, hidden: [128]}, total_steps: 5000000}

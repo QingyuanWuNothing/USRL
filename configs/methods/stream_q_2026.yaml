@@ -20,6 +20,8 @@ common:
   bootstrap_on_truncation: true
 suites:
   classic:
+    envs:
+      CartPole-v1: {agent: {gradient_barrier: q}}
     agent: {arch: mlp, hidden: [128, 128]}
     env: {max_episode_steps: 1000}
     total_steps: 500000
