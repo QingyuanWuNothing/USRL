@@ -25,3 +25,15 @@ suites:
   dmc: {agent: {arch: mlp, hidden: [128, 128]}, total_steps: 5000000}
   minatar: {agent: {arch: minatar_cnn, hidden: [128]}, total_steps: 5000000}
   atari: {agent: {arch: atari_cnn, hidden: [256]}, total_steps: 50000000}
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  kinetix:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000

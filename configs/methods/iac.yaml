@@ -30,3 +30,16 @@ suites:
   atari:   # not in the paper: generic settings, untuned
     agent: {arch: atari_cnn, hidden: [256]}
     total_steps: 50000000
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128], entropy_coeff: 0.2}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128], entropy_coeff: 0.2}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128], entropy_coeff: 0.2}
+    total_steps: 500000
+  kinetix:
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {clip_action: true}
+    total_steps: 500000

@@ -34,3 +34,16 @@ suites:
     agent: {arch: atari_cnn, hidden: [256], obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
     total_steps: 10000000
     x64: false   # official Atari scripts use float64; pass --set x64=true for exact dtype parity (~3x slower)
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128], time_feature: true}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128], time_feature: true}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128], time_feature: true}
+    total_steps: 500000
+  kinetix:
+    agent: {arch: mlp, hidden: [128, 128], time_feature: true}
+    env: {clip_action: true}
+    total_steps: 500000

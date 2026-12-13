@@ -132,42 +132,42 @@ For 2026 Atari, also match the upstream float64 setting with `--set x64=true` in
 
 ### Method and suite support
 
-Rows use the exact preset names accepted by `usrl-run --method`. ✔ means the preset includes settings for the suite. × means it has no settings for that suite. The matrix describes configuration coverage. GPU training checks are reported separately. JAXtari and the EnvPool ALE reference share the Atari column.
+Rows use the exact preset names accepted by `usrl-run --method`. ✔ means the preset includes settings for the suite. × means it has no settings for that suite. The matrix describes configuration coverage. See the [H100 short-training protocol](#additional-gpu-task-suites) for the four newest columns. JAXtari and the EnvPool ALE reference share the Atari column.
 
 | Method preset | Classic | MinAtar | Atari | MuJoCo | DMC | bsuite | Craftax | Navix | Kinetix |
 |---|---|---|---|---|---|---|---|---|---|
-| `ac_lambda_classic` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
-| `ac_lambda_fsd` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
-| `aq_lambda` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
-| `arc_lambda_fsd` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
-| `avg` | × | × | × | ✔ | ✔ | × | × | × | × |
-| `diff_stream_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
-| `diff_stream_q` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
-| `dqn1` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
-| `iac` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
-| `intentional_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
-| `intentional_q` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
-| `popart_stream_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
-| `popart_stream_q` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
-| `ppo1` | ✔ | × | × | ✔ | ✔ | × | × | × | × |
-| `q_lambda_classic` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
-| `q_lambda_fsd` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
-| `q_learning` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
-| `qrc_lambda` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
-| `qrc_lambda_fsd` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `ac_lambda_classic` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `ac_lambda_fsd` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `aq_lambda` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `arc_lambda_fsd` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `avg` | × | × | × | ✔ | ✔ | × | × | × | ✔ |
+| `diff_stream_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `diff_stream_q` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `dqn1` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `iac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `intentional_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `intentional_q` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `popart_stream_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `popart_stream_q` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `ppo1` | ✔ | × | × | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `q_lambda_classic` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `q_lambda_fsd` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `q_learning` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `qrc_lambda` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `qrc_lambda_fsd` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `random` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
-| `s2ac` | × | × | × | ✔ | ✔ | × | × | × | × |
-| `sac` | × | × | × | ✔ | ✔ | × | × | × | × |
-| `sac1` | × | × | × | ✔ | ✔ | × | × | × | × |
-| `sdac` | × | × | × | ✔ | ✔ | × | × | × | × |
-| `stream_ac_2024` | ✔ | ✔ | ✔ | ✔ | ✔ | × | × | × | × |
+| `s2ac` | × | × | × | ✔ | ✔ | × | × | × | ✔ |
+| `sac` | × | × | × | ✔ | ✔ | × | × | × | ✔ |
+| `sac1` | × | × | × | ✔ | ✔ | × | × | × | ✔ |
+| `sdac` | × | × | × | ✔ | ✔ | × | × | × | ✔ |
+| `stream_ac_2024` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `stream_ac_2026` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
-| `stream_c51_adam` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
-| `stream_dqn_adam` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
-| `stream_q_2024` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `stream_c51_adam` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `stream_dqn_adam` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `stream_q_2024` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_q_2026` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
-| `stream_rac_2026` | × | × | × | ✔ | ✔ | × | × | × | × |
-| `stream_sarsa_2024` | ✔ | ✔ | ✔ | × | × | × | × | × | × |
+| `stream_rac_2026` | × | × | × | ✔ | ✔ | × | × | × | ✔ |
+| `stream_sarsa_2024` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_sarsa_2026` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 
 ### Methods (`configs/methods/`)
@@ -449,16 +449,32 @@ The training runner supports the following symbolic or state-based tasks. Each u
 the upstream JAX transition and a flat observation for the MLP. The manifests in
 `configs/suites/` can be passed as the `envs` field of a sweep.
 
-| Suite manifest | Tasks | 2026 method presets |
-| --- | --- | --- |
-| `gpu_bsuite.yaml` | Catch, DiscountingChain, DeepSea (Gymnax) | Stream Q, SARSA, AC |
-| `gpu_craftax.yaml` | Craftax Classic Symbolic | Stream Q, SARSA, AC |
-| `gpu_navix.yaml` | DoorKey 5×5, full-grid symbolic observation | Stream Q, SARSA, AC |
-| `gpu_kinetix.yaml` | Weak thrust, one-wheel car (continuous actions) | Stream AC |
+| Suite manifest | Tasks | Action space | Compatible presets (including random) |
+| --- | --- | --- | ---: |
+| `gpu_bsuite.yaml` | Catch, DiscountingChain, DeepSea (Gymnax) | Discrete | 27 |
+| `gpu_craftax.yaml` | Craftax Classic Symbolic | Discrete | 27 |
+| `gpu_navix.yaml` | DoorKey 5×5, full-grid symbolic observation | Discrete | 27 |
+| `gpu_kinetix.yaml` | Weak thrust, one-wheel car | Continuous | 17 |
 
-All four suites also support the `random` preset. The 500,000-step learning presets
-are USRL starting configurations. Install the optional dependency for the selected
-suite alongside CUDA-enabled JAX, e.g. `pip install -e '.[gpu,craftax]'`.
+The [method and suite matrix](#method-and-suite-support) lists the individual presets.
+The learning presets use a 500,000-step budget and the random anchor uses 100,000 steps.
+New discrete configurations use the corresponding classic-control MLP settings;
+continuous configurations use the generic MuJoCo settings. The production presets preserve each task’s episode limit. These are initial USRL settings for the new tasks.
+
+All 98 compatible method–suite pairs passed short training on an IRIDIS X NVIDIA
+H100 80GB HBM3. The [per-pair results](docs/h100_suite_smoke.csv) record each
+task, completed episode count and Slurm job.
+
+The H100 check uses the production runner, seed 0, 32 transitions, a log interval
+of 16 and an eight-step episode cap. Each method runs on one representative task
+per compatible suite: DeepSea, Craftax Classic Symbolic, DoorKey 5×5 or Weak
+Thrust. The check requires completion, at least four finished episodes, finite
+returns and diagnostics, and an empty divergence record. For the batch SAC
+reference only, the check overrides `agent.learning_starts=4` so it exercises
+both critic and actor updates within 32 steps. The production SAC preset retains
+its 5,000-step warm-up.
+
+Install the optional dependency for the selected suite alongside CUDA-enabled JAX, e.g. `pip install -e '.[gpu,craftax]'`.
 On an allocated iridisx H100, run for example:
 
 ```bash

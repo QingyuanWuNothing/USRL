@@ -23,3 +23,5 @@ common:
 suites:
   mujoco: {total_steps: 20000000}
   dmc: {total_steps: 20000000}
+  kinetix:
+    total_steps: 500000

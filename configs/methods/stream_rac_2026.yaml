@@ -20,3 +20,6 @@ suites:
   dmc:
     env: {clip_action: false}
     total_steps: 5000000
+  kinetix:
+    env: {clip_action: false}
+    total_steps: 500000
