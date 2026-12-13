@@ -7,6 +7,9 @@ A sweep file::
     envs: configs/suites/minatar5.yaml      # a suite file, or an explicit list
     seeds: 0-29
     seeds_per_job: 10                        # seeds vmapped inside one job
+    runtime_hyperparameters: false           # pass the grid/search float settings to the
+                                             # compiled program as inputs, so all configurations
+                                             # reuse one compilation cache entry per task
     configs_per_job: 1                       # grid/search configurations trained together in
                                              # one job and one compiled program (those that
                                              # differ only in float agent settings)
@@ -241,6 +244,17 @@ def job_command(sweep: dict, job: dict) -> str:
         cmd += ["--set", o]
     if sweep.get("device", "gpu") != "gpu":
         cmd += ["--device", str(sweep["device"])]
+    if sweep.get("runtime_hyperparameters") and not job.get("variants"):
+        from .config import runtime_inputs
+        from .runner import resolve_run
+
+        search = sweep.get("search") or {}
+        keys = sorted(set(sweep.get("grid") or {}) | set(search.get("space") or {})
+                      | {k for d in search.get("defaults", []) for k in d})
+        resolved = resolve_run(job["method"], job["env"], None, job["overrides"])[3]
+        paths, _ = runtime_inputs(keys, [resolved], strict=False)   # other settings stay constants
+        if paths:
+            cmd += ["--runtime-settings", ",".join(".".join(("agent",) + p) for p in paths)]
     return " ".join(shlex.quote(c) for c in cmd)
 
 
