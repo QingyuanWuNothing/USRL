@@ -108,7 +108,7 @@ def run(
     ``{"run_name": ..., "overrides": [...]}``: configurations trained side by side in one
     compiled program (each on all ``seeds``), which may differ only in float
     hyperparameters of the agent.  The return value is then the list of their directories."""
-    from .config import split_variants, with_values
+    from .config import agent_variants, with_values
 
     batched = variants is not None
     if batched and (not variants or len({v["run_name"] for v in variants}) != len(variants)):
@@ -119,10 +119,7 @@ def run(
         preset, env_id_, suite_, r = resolve_run(method, env_id, suite, list(overrides or []) + list(v["overrides"]))
         resolveds.append(r)
     env_id, suite, resolved = env_id_, suite_, resolveds[0]
-    paths, table = split_variants(resolveds)
-    if any(p[0] != "agent" for p in paths):
-        raise ValueError(f"only agent settings can vary inside one job, not {['.'.join(p) for p in paths if p[0] != 'agent']}")
-    paths = [p[1:] for p in paths]
+    paths, table = agent_variants(resolveds)
     total_steps = int(float(total_steps if total_steps is not None else resolved["total_steps"]))
     x64 = bool(resolved["x64"])
 
@@ -192,6 +189,8 @@ def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps,
     default_name = f"seeds_{min(seeds)}-{max(seeds)}" if len(seeds) > 1 else f"seed_{seeds[0]}"
     names = [name or default_name for name, _, _ in groups]
     outs = [Path(out_dir) / preset["name"] / _safe(env_id) / name for name in names]
+    if len({out.resolve() for out in outs}) != len(outs):
+        raise ValueError("variants must have distinct output directories")
     for out in outs:
         out.mkdir(parents=True, exist_ok=True)
     G, S = len(groups), len(seeds)
@@ -294,7 +293,8 @@ def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps,
                     path.unlink(missing_ok=True)
     else:
         carry = initialize(jnp.asarray(seed_ids, dtype=jnp.uint32))
-        checkpoint.unlink(missing_ok=True)
+        for out in outs:
+            (out / "checkpoint.pkl").unlink(missing_ok=True)
         for g in range(G):
             for path in logs[g].values():
                 path.unlink(missing_ok=True)

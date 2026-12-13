@@ -75,3 +75,53 @@ def test_sweep_batches_compatible_configurations():
         if "variants" in job:
             assert len({tuple(o for o in v["overrides"] if "hidden_size" in o) for v in job["variants"]}) == 1
             assert "--variants" in job_command(sweep, job) and "--run-name" not in job_command(sweep, job)
+
+
+def test_sweep_separates_static_float_settings():
+    from usrl.runner import run
+
+    sweep = {"methods": ["stream_ac_2026"], "envs": ["CartPole-v1"],
+             "grid": {"agent.sparsity": [0.8, 0.95]}, "configs_per_job": 2}
+    jobs = expand(sweep)
+    assert batch(sweep, jobs) == jobs
+    variants = [{k: job[k] for k in ("run_name", "overrides")} for job in jobs]
+    with pytest.raises(ValueError, match="agent.sparsity cannot vary"):
+        run("stream_ac_2026", "CartPole-v1", [0], variants=variants)
+
+
+@pytest.mark.parametrize("alias", ["./C", "link"])
+def test_batch_rejects_directory_alias_before_mutation(tmp_path, gpu, alias):
+    from usrl.runner import run
+
+    parent = tmp_path / "stream_ac_2026" / "JAX_CartPole-v1"
+    directory = parent / "C"
+    directory.mkdir(parents=True)
+    if alias == "link":
+        (parent / alias).symlink_to(directory, target_is_directory=True)
+    checkpoint = directory / "checkpoint.pkl"
+    checkpoint.write_bytes(b"keep")
+    variants = [{"run_name": name, "overrides": []} for name in ("C", alias)]
+    with pytest.raises(ValueError, match="distinct output directories"):
+        run("stream_ac_2026", "CartPole-v1", [0], total_steps=8, out_dir=tmp_path, variants=variants)
+    assert list(directory.iterdir()) == [checkpoint]
+    assert checkpoint.read_bytes() == b"keep"
+
+
+def test_batch_replaces_checkpoints_in_all_directories(tmp_path, gpu):
+    from usrl.runner import run
+
+    def train(**kwargs):
+        return run("stream_ac_2026", "CartPole-v1", [0], total_steps=16, log_interval=8,
+                   checkpoint_interval=8, out_dir=tmp_path, verbose=False, **kwargs)
+
+    dirs = [train(run_name=name) for name in ("A", "B")]
+    assert all((directory / "checkpoint.pkl").is_file() for directory in dirs)
+    variants = [{"run_name": name, "overrides": []} for name in ("A", "B")]
+    train(variants=variants)
+    assert (dirs[0] / "checkpoint.pkl").is_file()
+    assert not (dirs[1] / "checkpoint.pkl").exists()
+    train(variants=variants, resume=True)
+    train(run_name="B", resume=True)
+    reference = train(run_name="reference")
+    for filename in ("episodes.csv", "diagnostics.csv"):
+        assert (dirs[1] / filename).read_bytes() == (reference / filename).read_bytes()

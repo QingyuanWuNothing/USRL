@@ -192,15 +192,15 @@ def batch(sweep: dict, jobs: list[dict]) -> list[dict]:
     per = int(sweep.get("configs_per_job", 1))
     if per <= 1:
         return jobs
-    from .config import split_variants
+    from .config import agent_variants
     from .runner import resolve_run
 
     def fits(members, resolved):
         try:
-            paths, _ = split_variants([r for _, r in members] + [resolved])
+            agent_variants([r for _, r in members] + [resolved])
         except ValueError:
             return False
-        return all(p[0] == "agent" for p in paths)
+        return True
 
     open_, out = {}, []   # (method, env, seeds) -> job being filled
     for job in jobs:

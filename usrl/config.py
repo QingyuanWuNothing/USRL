@@ -144,6 +144,38 @@ def split_variants(cfgs: list[dict]) -> tuple[list[tuple], list[list[float]]]:
     return paths, [[float(f[k]) for k in paths] for f in flat]
 
 
+# Only settings consumed as JAX arithmetic may become per-lane values.
+# Initializer settings and options used by Python branching need separate programs.
+_LANE_SETTINGS = {
+    "gamma", "lamda", "epsilon_start", "epsilon_end", "exploration_fraction",
+    "entropy_coeff", "entropy_beta", "lr", "h_lr", "fsd_beta", "fsd_eps", "beta_reg",
+    "v_min", "v_max", "noise_std", "alpha0", "reward_center_eta", "popart_beta",
+    "popart_eps", "obs_clip", "reward_clip",
+}
+_LANE_OPERATOR_PATHS = {
+    ("lr",), ("gamma",), ("lamda",), ("inner", "beta"), ("inner", "eps"),
+    ("outer", "beta"), ("outer", "eps"), ("glob", "eta"), ("glob", "floor"),
+    ("glob", "kappa"),
+}
+
+
+def agent_variants(resolved: list[dict]):
+    """Return traceable agent paths and lane values for both the runner and the sweep."""
+    paths, table = split_variants(resolved)
+    settings = _LANE_SETTINGS
+    if resolved[0]["agent_name"] in {"dqn", "ppo", "sac", "random"}:
+        settings = {"gamma", "obs_clip", "reward_clip"}
+    for path in paths:
+        section, *keys = path
+        scalar = len(keys) == 1 and keys[0] in settings
+        operator = len(keys) >= 2 and (keys[0] == "optimizer_kwargs" or keys[0].endswith("_optimizer_kwargs"))
+        if section != "agent" or not (scalar or (operator and tuple(keys[1:]) in _LANE_OPERATOR_PATHS)):
+            raise ValueError(f"{'.'.join(path)} cannot vary inside one job; run these configurations separately")
+        if keys == ["popart_beta"] and resolved[0]["agent"]["popart_beta"] < 0:
+            raise ValueError("negative popart_beta disables PopArt and cannot vary inside one job")
+    return [path[1:] for path in paths], table
+
+
 def with_values(cfg: dict, paths: list[tuple], values) -> dict:
     """``cfg`` with ``values[i]`` at ``paths[i]`` (nested dicts along the way are copied)."""
     out = dict(cfg)

@@ -98,10 +98,13 @@ usrl-run --method stream_q_2026 --env CartPole-v1 --seeds 0-3 --variants \
 Each configuration is written to its own run directory, exactly as if it had run alone,
 so `usrl-analyze` and `usrl-status` need no changes. In a sweep file, `configs_per_job: N`
 merges up to N grid/search configurations per job in this way; configurations that cannot
-share a program (different network sizes, integer or switch settings, a value of 0 against
-a nonzero one) are placed in separate jobs automatically. Results match separate runs up
-to float rounding, because a setting that was a compile-time constant is now a runtime
-input. EnvPool tasks are not batched.
+share a program, including initializer settings such as `sparsity`, network sizes, and
+switches, are placed in separate jobs automatically. Each output directory must be distinct.
+For batched runs the first directory holds the shared checkpoint; resume with the same
+configurations in the same order. Batch shape and per-lane settings can change numerical
+results. In a single-H100 CartPole test with Stream Q, three of four learning rates
+produced different episode logs from separate runs after 81,920 steps per seed. Use
+separate jobs when reproducing a specific training trajectory. EnvPool tasks run separately.
 
 ### Tracking progress
 
