@@ -65,7 +65,8 @@ Section 2.7 maps the framework onto the code.
 Reading the columns:
 - **Optimizer** has five distinct proposals, **signal normalization** four, **Bellman operator** four,
   **architecture** two, **objective** two, **credit assignment** one, **input normalization** one.
-- No method proposes a new **exploration** rule or a new **memory** mechanism, so those columns are omitted.
+- No published method proposes a new **exploration** rule or a new **memory** mechanism, so those columns are omitted;
+  the unvalidated `optimistic_sarsa` (§2.6.1) is the one exception in the code.
 - Each column is one pluggable component in Part 2: optimizer and credit assignment → the update operator
   (§2.3); Bellman operator and signal normalization → backup and value map (§2.2); objective and policy
   update → terms (§2.1); architecture and input normalization → estimator network and experience (§2.4).
@@ -199,6 +200,52 @@ A new method is one of three things:
 - **A new component** in one place: a backup, a value map, an error transform, an operator stage, a term.
 - **A new estimator** added to the graph: an ensemble member, an auxiliary predictor, a learned step size.
 
+### 2.6.1 A behaviour and memory extension: optimistic uncut SARSA(λ) (`optimistic_sarsa`)
+
+**Status: a new, unvalidated method**, not a replication. It is the only method here that
+changes the *behaviour* and adds a *memory* mechanism, the two columns Part 1 omits.
+After the repairs listed below it is close to UBE / E3B-style optimism combined with
+SARSA(λ); the remaining claim is only the streaming combination.
+
+- **Memory**: a count statistic per action on the last-layer features x = φ/‖φ‖, separate
+  from every optimizer state and never used for a step size. Diagonal: L_a ← ρ_L·L_a + x²,
+  b(s,a) = √(Σ x_i²/L_{a,i}). Full matrix: L_a⁻¹ by Sherman-Morrison, b = √(xᵀL_a⁻¹x).
+  Both start at the ridge λ0, so with one-hot features b = 1/√(λ0 + N(s,a)).
+- **Estimators**: q (torso + head, extrinsic reward, reward-scaled as in Stream-X) and u, a
+  linear head on stop_gradient(φ) with its own operator and trace:
+  δ_u = κ·b(s,a) + γ_u·c·u(s′,a′) − u(s,a). The bonus never enters q's target or the reward
+  scaler, and δ_u's gradient never reaches the torso.
+- **Behaviour**: a = argmax_a [q(s,a) + β_u·max(u(s,a), 0)], ε = 0, ties broken at random,
+  a′ chosen before the update. The behaviour is then the target policy of both estimators,
+  so both are on-policy SARSA(λ) and no trace is cut by action selection.
+
+The proposal as first written does not work; three repairs are the default configuration,
+and `arm: as_written` restores the original for comparison:
+
+| | As written | Default (repaired) | Why |
+|---|---|---|---|
+| Initial u | 0 | optimistic (`u_init: 1`, the maximum of u in units of 1/((1−γ_u)√λ0)) | With u = 0 an untried action looks worse than a tried one, so the agent repeats tried actions. |
+| Bonus normaliser | b divided by its running mean | none | b/mean(b) does not decay, so u never goes to 0 and the behaviour never becomes greedy in q. |
+| Statistic | diagonal | full matrix (`bonus: diag` keeps the other arm) | On dense LayerNorm features the diagonal counts actions, not states. |
+
+Evidence so far is tabular only (`tests/test_optimistic_sarsa.py`, a DeepSea-style chain run
+through the real agent with one-hot features): the repaired default reaches the goal on every
+seed at chain lengths 8 and 16 and then stays on the path; the as-written variant never
+reaches it; ε-greedy reaches it on few seeds or none.
+**Optimism under function approximation is unchecked**: a linear u head loses its optimism
+for an action in all similar states once the action is tried in one, and the counts live in
+feature coordinates that drift as the torso learns. In a short CartPole check the default
+(ε = 0) did not learn within 20k steps, while the ε-greedy arm did; `epsilon_min` is the
+guard against that lock-in. Other arms: `greedy` (β_u = 0, isolates the uncut trace),
+`local_bonus` (b in the argmax, no u head), `seed_e_repaired` (bonus added to the reward
+after the scaler, ε-greedy Q(λ) with Watkins cuts). The DeepSea experiment is
+`sweeps/optimistic_deepsea.yaml`.
+
+In the framework's terms: the count statistic is a closed-form estimator (§2.1), u is a new
+estimator with the sampled backup and its own discount, and the behaviour is a new function
+of two estimators. The u head is created outside `add` so that q's initialisation is
+identical to `stream_q`'s; the visit is counted in `next_action`, before a′ is chosen.
+
 ### 2.7 The framework in the code
 
 | Framework | Code |
@@ -210,8 +257,8 @@ A new method is one of three things:
 | Block 4, behaviour | an agent's `act` and `next_action` hooks, `act_first` |
 
 `Agent.update` in `core/agent.py` is the single template that runs these in order for
-every streaming method. Five agent classes fill in the hooks: `stream_q` (+ `stream_c51`),
-`stream_ac`, the Q-critic family (`stream_rac`, `avg`, `s2ac`), and the gradient-TD
+every streaming method. Six agent classes fill in the hooks: `stream_q` (+ `stream_c51`,
+`optimistic_sarsa`), `stream_ac`, the Q-critic family (`stream_rac`, `avg`, `s2ac`), and the gradient-TD
 critics (`stream_qrc`, `stream_arc`).
 
 What sits outside, and why:

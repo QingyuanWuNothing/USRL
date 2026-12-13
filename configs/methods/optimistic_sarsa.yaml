@@ -1,0 +1,52 @@
+# Optimistic uncut SARSA(lambda) -- a NEW, UNVALIDATED method (idea crossover-4), not a
+# replication.  Stream SARSA(lambda) 2026 plus a traced uncertainty-value head u driven by a
+# dedicated last-layer count statistic; the agent acts greedily on q + beta_u*max(u, 0)
+# with epsilon = 0, so both learners are on-policy and their traces are never cut.
+# After the repairs below it is close to UBE / E3B-style optimism with SARSA(lambda).
+# Optimism under function approximation is unchecked; no hyperparameter here is tuned.
+agent: optimistic_sarsa
+source: "new method; shared settings copied from stream_sarsa_2026; see usrl/agents/optimistic_sarsa.py"
+common:
+  # `arm` selects a comparison arm and sets the keys listed after it; keys given
+  # explicitly (here or with --set) win over the arm, so the arm's keys are NOT listed
+  # under `common`.  Defaults of the repaired method (arm: full):
+  #   beta_u: 1.0, beta_local: 0.0, beta_r: 0.0, epsilon_min: 0.0
+  #   u_init: 1.0          repair 1: optimistic initial u (u_unit: true keeps u in [0, 1])
+  #   normalize_bonus: false   repair 2: no running-mean normaliser on the bonus
+  #   bonus: full          repair 3: full-matrix (Sherman-Morrison) statistic; `diag` is the other arm
+  #   lam0: 1.0, rho_L: 1.0, center_features: false, normalize_features: true
+  # Other arms: greedy | local_bonus | as_written | seed_e_repaired
+  arm: full
+  gamma: 0.99
+  gamma_u: 0.99
+  lamda: 0.8
+  optimizer: streaming_v3
+  optimizer_kwargs: {lr: 3.0e-4, outer: {beta: 0.99995}}
+  init: sparse_2026
+  sparsity: 0.95
+  exploration_fraction: 0.2   # used only by arms with an epsilon schedule (seed_e_repaired)
+  reward_scaling: "2026"
+  bootstrap_on_truncation: true
+suites:
+  classic:
+    envs:
+      CartPole-v1: {agent: {gradient_barrier: q}}
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  atari:
+    agent: {arch: atari_cnn, hidden: [256], obs_norm_shared_axis: 0}
+    total_steps: 50000000
+    x64: false
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000

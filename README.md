@@ -202,6 +202,7 @@ Rows use the exact preset names accepted by `usrl-run --method`. ✔ means the p
 | `intentional_q` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `popart_stream_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `popart_stream_q` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `optimistic_sarsa` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `ppo1` | ✔ | × | × | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `q_lambda_classic` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `q_lambda_fsd` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
@@ -256,6 +257,7 @@ each preset's header comment.
 | `s2ac`, `sdac` | **S2AC / SDAC**: single Q critic by ObGD + traces, actor by Adam without traces; S2AC entropy α = α0/σ_r, SDAC target-policy noise | arXiv 2603.08588 Alg. 5/6 (no code) |
 | `diff_stream_q`, `diff_stream_ac` | **Differential Stream Q(λ)/AC(λ)**: reward centering for episodic tasks, learned bias b with terminal uncentered value 0 (`reward_center_eta`, any stream_q/stream_ac preset) | arXiv 2605.04368 (no code) |
 | `popart_stream_q`, `popart_stream_ac` | **PopArt Stream Q(λ)/AC(λ)**: the Differential paper's baseline; PopArt-normalized Q/V head (output-preserving rescale of the head and its trace), no reward scaling, β = 3e-4 inferred (`popart_beta`, any stream_q/stream_ac preset) | arXiv 2605.04368 Sec. 5 (no details; standard PopArt) |
+| `optimistic_sarsa` | **Optimistic uncut SARSA(λ)**: a **new, unvalidated method**, not a replication. Stream SARSA(λ) plus a traced uncertainty-value head u on stop-gradient features, driven by a dedicated last-layer count statistic (full-matrix Sherman-Morrison or diagonal); acts greedily on q + β_u·max(u, 0) with ε = 0, so no trace is cut. Defaults are the repaired configuration (optimistic initial u, unnormalised bonus, full-matrix statistic); `arm: as_written` reproduces the failing original. After the repairs it is close to UBE/E3B-style optimism with SARSA(λ). Checked on a tabular chain only; optimism under function approximation is unchecked, and with ε = 0 it did not learn CartPole in a 20k-step check | idea crossover-4; [`docs/unified_framework.md` §2.6.1](docs/unified_framework.md) |
 
 Suite blocks marked "not in the paper" use generic, untuned settings.
 
@@ -281,6 +283,7 @@ usrl/
     operator.py    block 3: the five-stage update operator; every optimizer is a preset of it
   agents/
     q.py               stream_q, stream_c51        action values, discrete actions
+    optimistic_sarsa.py optimistic_sarsa           q plus a traced uncertainty-value head (new, unvalidated)
     actor_critic.py    stream_ac                   state-value critic, likelihood-ratio actor
     q_actor_critic.py  stream_rac, avg, s2ac       action-value critic, reparameterized actor
     gradient_td.py     stream_qrc, stream_arc      critics with a gradient-TD correction (helper net h)
@@ -296,7 +299,7 @@ tests/             components vs. NumPy ports of the official code; agent semant
                    `pytest -m smoke` runs every preset on every suite it supports
 ```
 
-28 of the 33 presets are configurations of five agent classes; a preset reads as a list
+28 of the 34 presets are configurations of five agent classes; a preset reads as a list
 of the framework's choices:
 
 | Preset | Agent | What distinguishes it in the YAML |
@@ -309,6 +312,7 @@ of the framework's choices:
 | `diff_stream_*`, `popart_stream_*` | `stream_q` / `stream_ac` | `reward_center_eta` / `popart_beta` |
 | `stream_ac_*`, `iac`, `ac_lambda_classic`, `intentional_ac`, `ac_lambda_fsd` | `stream_ac` | operators; `entropy: trace/ema` |
 | `stream_rac_2026`, `avg`, `s2ac`, `sdac` | `stream_rac`, `avg`, `s2ac` | policy parameterization, operators |
+| `optimistic_sarsa` | `optimistic_sarsa` | `arm` (`full`, `greedy`, `local_bonus`, `as_written`, `seed_e_repaired`), `beta_u`, `bonus: full/diag` |
 | `qrc_lambda`, `qrc_lambda_fsd`, `arc_lambda_fsd` | `stream_qrc`, `stream_arc` | gradient-TD critic step |
 
 `dqn1` with a 10k buffer reaches ≈365 on CartPole in 60k steps.

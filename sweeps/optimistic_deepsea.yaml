@@ -1,0 +1,23 @@
+# Falsifier run 1 of the optimistic uncut SARSA(lambda) idea (crossover-4): DeepSea, 10 seeds,
+# 500k steps.  The grid gives the arms that are configurations of `optimistic_sarsa`:
+#   full             repaired method (optimistic u, unnormalised bonus, full-matrix statistic)
+#   local_bonus      bonus in the argmax, no u head: does propagated optimism add anything?
+#   seed_e_repaired  dedicated statistic, bonus added to the reward, epsilon-greedy Q(lambda)
+#   greedy           beta_u = 0, epsilon = 0: the uncut-trace ablation
+#   as_written       the original proposal, kept to reproduce its failure
+# The fifth arm of the design, the epsilon-greedy baseline, is the unchanged preset
+# stream_q_2026; it ignores `agent.arm`, so run it once with
+#   usrl-sweep sweeps/optimistic_deepsea_baseline.yaml
+# Dead if `full` does not beat `local_bonus` and `seed_e_repaired`.
+# Limitation: BSuite/DeepSea-bsuite is built with gymnax's default size (8); a larger
+# size needs a `size` argument in usrl/envs/extra_suites.py first.
+name: optimistic_deepsea
+methods: [optimistic_sarsa]
+envs: [BSuite/DeepSea-bsuite]
+seeds: 0-9
+seeds_per_job: 10
+total_steps: 500000
+grid:
+  agent.arm: [full, local_bonus, seed_e_repaired, greedy, as_written]
+out: results
+slurm: {time: "02:00:00", cpus_per_task: 2, mem: 4G, setup: ["source .venv/bin/activate"]}
