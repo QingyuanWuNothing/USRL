@@ -52,10 +52,13 @@ class StreamAC(Agent):
         heads = [spec.n_actions] if self.discrete else [spec.action_dim, spec.action_dim]
         self.add("pi", self.make_net(heads), self.make_op("pi"))
         self.add("v", self.make_net([1]), self.make_op("v"))
+        self.true_online   # raises here if the correction is combined with an unsupported value map
 
     def init_extra(self, state):
         if self.entropy_mode == "ema":
             state = dict(state, ent_ema=tmap(jnp.zeros_like, state["pi"]))
+        if self.true_online:   # last step's pre-update v(s′), and whether it may be used
+            state = dict(state, v_fold=jnp.zeros((), self.dtype), v_fold_ok=jnp.zeros((), bool))
         return state
 
     # ---- estimators ------------------------------------------------------------
@@ -92,6 +95,14 @@ class StreamAC(Agent):
 
     # ---- 1 signal ----------------------------------------------------------------
     def signal(self, state, tr, a2, key):
+        if self.true_online:
+            def boot(p):
+                b = self.bootstrap(p, tr)
+                return b, b
+
+            state, delta, value, grad, v2 = S.td_error(self, state, "v", tr, lambda p: self.predict(p, tr), boot, has_aux=True)
+            state, dv = self.true_online_corr(state, value, state["v_fold"], True, v2, ~tr.done)
+            return state, Signal(delta, value, tr.done, 1.0, grad, dv)
         state, delta, value, grad = S.td_error(
             self, state, "v", tr, lambda p: self.predict(p, tr), lambda p: self.bootstrap(p, tr))
         return state, Signal(delta, value, tr.done, 1.0, grad)
@@ -117,5 +128,5 @@ class StreamAC(Agent):
             ema = tmap(lambda m, g: self.entropy_beta * m + (1.0 - self.entropy_beta) * g, state["ent_ema"], g_ent)
             state = dict(state, ent_ema=ema)
             extra = tmap(lambda m: self.entropy_coeff * m, ema)
-        terms = {"pi": Term(g_pi, delta, sig.reset, 1.0, extra), "v": Term(sig.aux, delta, sig.reset)}
+        terms = {"pi": Term(g_pi, delta, sig.reset, 1.0, extra), "v": Term(sig.aux, delta, sig.reset, corr=sig.corr)}
         return state, terms, {"entropy": ent.astype(jnp.float32)}

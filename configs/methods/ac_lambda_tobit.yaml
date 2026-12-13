@@ -1,0 +1,65 @@
+# NEW AND UNVALIDATED (research idea "TO-BIT"; no paper, no tuned results).
+# True-online TD(lambda) for AC(lambda), per estimator with gradient g and gl = gamma*lambda:
+#   M   <- max(beta M, |g|, 1e-3 * running mean |g| of the layer);  Pbar = 1/M
+#   n    = lr <g, Pbar g>;  P = Pbar / max(1, n/eta_n)           (NLMS guard, inside the trace)
+#   k    = clip(lr <z, g>, 0, 1/gl);  z <- rho gl z + (1 - rho gl k) P g      (dutch trace)
+#   w   += lr [(delta + dV) z - dV P g],  dV = f_w(x_t) - f_old              (critic only)
+# f_old is the previous step's bootstrap value at the same normalised input, computed
+# before the previous update; dV = 0 at an episode start and after a trace cut.
+# Exact online lambda-return equivalence holds for LINEAR features only (van Seijen et
+# al. 2016); for deep nets the dutch factor and dV are heuristics.
+# The planned 2x2, all with the guard:
+#   agent.optimizer=tobit|tobit_rms  x  agent.optimizer_kwargs.trace=dutch|accumulating
+# (tobit_rms keeps FSD's RMS statistic; accumulating also drops dV).  Other switches:
+#   agent.optimizer_kwargs.inner.guard=smooth   P = Pbar/(1 + n/eta_n)
+#   agent.optimizer_kwargs.inner.eta_n=...      guard level in (0, 1]
+#   agent.optimizer_kwargs.error=[{kind: adaptive_clip}]   bounds delta and caps dV
+#   agent.dv_correction=false                   dutch trace without dV
+# Everything else is the FSD preset this is modelled on.
+# The actor uses the same inner stage and dutch factor but has no dV term; its
+# untraced entropy bonus is scaled by the same guarded P.
+agent: stream_ac
+source: "new method (unvalidated); settings from ac_lambda_fsd"
+common:
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: tobit          # inner: bmax_nlms (beta 0.9999, eta_n 0.5, hard guard); trace: dutch
+  optimizer_kwargs: {lr: 1.0e-4}   # FSD's step size, untuned for this method
+  entropy: ema            # entropy gradient added outside the trace
+  entropy_coeff: 1.0e-4
+  entropy_beta: 0.9
+  init: sparse_2024
+  sparsity: 0.9
+  arch: mlp
+  hidden: [128, 128]
+  reward_scaling: "2024"
+  bootstrap_on_truncation: true
+suites:
+  mujoco:   # FSD's settings, untuned
+    env: {clip_action: true}
+    total_steps: 5000000
+  dmc:   # not in the paper
+    env: {clip_action: true}
+    total_steps: 5000000
+  classic:   # not in the paper: generic settings, untuned
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  minatar:   # not in the paper: generic settings, untuned
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  atari:   # not in the paper: generic settings, untuned
+    agent: {arch: atari_cnn, hidden: [256], obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 50000000
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  kinetix:
+    env: {clip_action: true}
+    total_steps: 500000

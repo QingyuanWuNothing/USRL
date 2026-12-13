@@ -149,12 +149,54 @@ Every optimizer in the repo is one row:
 | Intentional | 1 | λ | – | √EMA(g²) | η/√(σ̄·⟨z, z ⊘ D⟩) |
 | AQ(λ) | 1 | λ | – | √EMA(g²), decay γλ | α |
 | FSD | α/√EMA(g²) | λ | – | 1 | 1 |
+| TO-BIT (new, unvalidated; §2.3.1) | α/max-EMA(\|g\|), floored, NLMS-guarded | λ, dutch, + dV correction | – | 1 | 1 |
 | Adam (DQN, C51, AVG, actors) | 1 | λ = 0 | β₁ | √EMA(u²) | α |
 
 The table shows the design space directly: three sources for the per-weight statistic (g, u, none),
 two placements (inside or outside the trace), three kinds of global factor (constant, overshoot bound,
 intended output change), and momentum on or off. The implemented methods occupy 8 of the
 combinations.
+
+#### 2.3.1 True-online extension: dutch trace and correction term (TO-BIT)
+
+**Status: a new method, not validated on any benchmark.** Presets `q_lambda_tobit` and
+`ac_lambda_tobit`; operator presets `tobit` and `tobit_rms`.
+
+For inside-placement operators (inner scale only: no outer D, no global factor, no
+momentum) stages 1 to 3 have a second form. With g = ∇f(s,a) and the step α = `lr`:
+
+    1. inner scale    M ← max(β·M, |g|, 10⁻³·ā_layer),  P̄ = 1/M           so |P̄ ⊙ g| ≤ 1 per weight
+                      n = α·⟨g, P̄ ⊙ g⟩,  P = P̄ / max(1, n/η)              NLMS guard (or P̄/(1 + n/η), `guard: smooth`)
+    2. dutch trace    k = clip(α·⟨z, g⟩, 0, 1/γλ),  z ← ρ·γλ·z + (1 − ρ·γλ·k)·P ⊙ g
+    3. raw update     u = (Ψ(δ) + dv)·z − dv·P ⊙ g + P ⊙ Σ untraced terms
+
+- ā_layer is a running mean of the layer's mean |g|. The floor stops a weight whose
+  gradient is far below the layer's typical size from taking a full sign step.
+- n is the first-order relative change of the prediction at the current input. It depends
+  on s and the past only, so the step stays predictable (no dependence on s′).
+- dV = f_θt(x_t) − f_old is the correction term of true-online TD(λ) (its "V_old" term).
+  f_old is the bootstrap value from the previous step: the same normalised input, the
+  parameters *before* the previous update, and for Q-learning the action actually taken
+  (the agent caches q(s′,·), not the max). dV is 0 at an episode start and after a trace
+  cut. It is passed through the operator argument `corr`, after Ψ, so error statistics
+  see δ only; dv is dV capped at Ψ's current bound (no cap when Ψ is the identity).
+- The trace is stored without α, as for FSD; the dot product in k carries it.
+
+What is proved and what is heuristic:
+
+| Claim | Status |
+|---|---|
+| Linear f, k clip and dv cap inactive: the update equals the online λ-return algorithm (van Seijen et al. 2016) with per-weight step α·P_t, for any P_t that depends on the past and s_t only | Exact; checked to 1e-10 against a brute-force forward view, with both guards and both statistics (`tests/test_tobit.py`). The accumulating trace with the same P does not have this property. |
+| \|α·z_i\| ≤ α/(1−γλ) and \|Δθ_i\| ≤ α·((\|Ψ(δ)\|+\|dv\|)/(1−γλ) + \|dv\|) with the max statistic | Exact for any gradient stream, because the clip keeps the dutch factor in [0, 1]. Not true for `tobit_rms` (constant 1/√(1−β) larger). |
+| A repeated gradient gives α⟨z,g⟩ → n/(1 − γλ(1−n)) ≤ 1 instead of n/(1−γλ) | Exact. |
+| ρ = 0 gives one-step TD with the same inner step | Exact. |
+| Deep networks | **Heuristic.** The true-online derivation needs linearity: old trace components are gradients at old parameters, and k mixes them. The clip of k and the dv cap break the equivalence whenever they bind; with decorrelated gradients k < 0 is frequent. Both bind rates and \|dV\|/\|δ\| are logged per step. |
+| Actor | **Heuristic.** Only the inner scale and the dutch factor carry over; a log-π trace has no dV term. |
+| Benefit | **Untested hypothesis:** a wider stable region in (α, λ). At a step size tuned for FSD the correction is expected to be close to a no-op. |
+
+Not supported: outer or global stages, momentum, PopArt, reward centering, error
+transforms other than clips. The gradient-TD critics do not use the operator, so they are
+unaffected.
 
 ### 2.4 The rest of the agent
 
@@ -199,6 +241,17 @@ A new method is one of three things:
 - **A new component** in one place: a backup, a value map, an error transform, an operator stage, a term.
 - **A new estimator** added to the graph: an ensemble member, an auxiliary predictor, a learned step size.
 
+TO-BIT (§2.3.1) is an example of the second kind that touched three places, and shows what
+each extension point is for:
+- a new **inner stage** (`bmax_nlms`): a per-weight step that must be seen by the trace, by
+  untraced terms and by the correction alike, so the guard lives in the stage, not after it;
+- a new **trace form** (`trace: dutch`): an operator option, because it changes how the
+  scaled gradient enters z;
+- a new **operator argument** (`corr`): a second scalar that multiplies z but must bypass
+  the error transforms. It is not an untraced term, so it does not go through `extra`.
+
+The agent's part is one cached value per critic (`true_online_corr` in `core/agent.py`).
+
 ### 2.7 The framework in the code
 
 | Framework | Code |
@@ -206,7 +259,7 @@ A new method is one of three things:
 | Experience row (interface, input normalization) | `core/agent.py`: `observe`, `reset_obs` |
 | Block 1, signal: backup, value map, TD error | `core/signals.py`: `BACKUPS`, `td_error`; an agent's `signal` hook |
 | Block 2, estimators and their terms | an agent's `add(...)` and `terms` hook |
-| Block 3, update operator | `core/operator.py`: stage registries `ERROR`, `INNER`, `OUTER`, `GLOBAL`; `PRESETS` |
+| Block 3, update operator | `core/operator.py`: stage registries `ERROR`, `INNER`, `OUTER`, `GLOBAL`; options `trace`, `corr`; `PRESETS` |
 | Block 4, behaviour | an agent's `act` and `next_action` hooks, `act_first` |
 
 `Agent.update` in `core/agent.py` is the single template that runs these in order for

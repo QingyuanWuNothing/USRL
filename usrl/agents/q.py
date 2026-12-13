@@ -45,6 +45,7 @@ class StreamQ(Agent):
             raise ValueError(f"unknown backup {self.backup!r} or trace_cut {self.trace_cut!r}")
         self.carry_action_across_reset = bool(cfg.get("carry_action", False))
         self.add("q", self.make_net(self.q_heads()), self.make_op("q"))
+        self.true_online   # raises here if the correction is combined with an unsupported value map
         self.eps_start = num(cfg.get("epsilon_start", 1.0))
         self.eps_end = num(cfg.get("epsilon_end", 0.01))
         self.eps_duration = num(cfg.get("exploration_fraction", 0.2)) * num(cfg["total_steps"])
@@ -53,7 +54,10 @@ class StreamQ(Agent):
         return [self.spec.n_actions]
 
     def init_extra(self, state):
-        return dict(state, t=jnp.zeros((), jnp.int32), last_nongreedy=jnp.zeros((), bool))
+        state = dict(state, t=jnp.zeros((), jnp.int32), last_nongreedy=jnp.zeros((), bool))
+        if self.true_online:   # last step's pre-update q(s′, ·), and whether it may be used
+            state = dict(state, q_fold=jnp.zeros((self.spec.n_actions,), self.dtype), q_fold_ok=jnp.zeros((), bool))
+        return state
 
     # ---- estimator -----------------------------------------------------------
     def q(self, params, obs):
@@ -93,19 +97,29 @@ class StreamQ(Agent):
     # ---- 1 signal --------------------------------------------------------------
     def signal(self, state, tr, a2, key):
         eps = self.epsilon(state["t"])
-        state, delta, value, grad = S.td_error(
-            self, state, "q", tr, lambda p: self.predict(p, tr), lambda p: self.bootstrap(p, tr, a2, eps))
         cut = state["last_nongreedy"]
         reset, rho = tr.done, 1.0
         if self.trace_cut == "after":
             reset = jnp.logical_or(tr.done, cut)
         elif self.trace_cut == "before":
             rho = 1.0 - cut.astype(self.dtype)
+        if self.true_online:
+            # f_old is last step's q(s′, ·) read at the action actually taken (not the
+            # backup scalar), so the whole vector is cached: a′ may be chosen after the update.
+            def boot(p):
+                q2 = self.q(p, tr.s2)
+                return S.BACKUPS[self.backup](q2, a2, eps), q2
+
+            state, delta, value, grad, q2 = S.td_error(self, state, "q", tr, lambda p: self.predict(p, tr), boot, has_aux=True)
+            state, dv = self.true_online_corr(state, value, state["q_fold"][tr.a], rho != 0, q2, ~reset)
+            return state, Signal(delta, value, reset, rho, grad, dv)
+        state, delta, value, grad = S.td_error(
+            self, state, "q", tr, lambda p: self.predict(p, tr), lambda p: self.bootstrap(p, tr, a2, eps))
         return state, Signal(delta, value, reset, rho, grad)
 
     # ---- 2 terms ---------------------------------------------------------------
     def terms(self, state, tr, sig, key):
-        return state, {"q": Term(sig.aux, sig.delta, sig.reset, sig.rho)}, {}
+        return state, {"q": Term(sig.aux, sig.delta, sig.reset, sig.rho, corr=sig.corr)}, {}
 
 
 def c51_project(next_probs, r, discount, atoms, v_min, v_max):

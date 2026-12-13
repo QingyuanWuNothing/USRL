@@ -11,6 +11,16 @@ for a plain loss gradient), one step is::
     θ  ← θ + lr · α · m ⊘ D                      OUTER    per-weight D;  GLOBAL  one scalar α
     z  ← 0 if reset
 
+Two options extend the trace and the raw update for inside-placement operators (no
+OUTER, no GLOBAL, no momentum); both are off by default::
+
+    trace: dutch     k = clip(lr·<z, g>, 0, 1/γλ);  z ← ρ·γλ·z + (1 - ρ·γλ·k)·P ⊙ g
+    corr = dV        u = (δ̃ + dv)·z - dv·P ⊙ g,   dv = dV capped at the ERROR bound
+
+With linear features this is true-online TD(λ) (van Seijen et al. 2016) with the
+per-weight step lr·P; ``corr`` is its V_old term, supplied by the agent.  The trace is
+stored without the factor lr (as for FSD), so the dutch dot product carries it.
+
 Each stage is a small registered function, so a new step-size idea is one function plus
 a config entry.  ``PRESETS`` reproduces every optimizer in the repo exactly
 (tests/test_operator.py).
@@ -18,7 +28,12 @@ a config entry.  ``PRESETS`` reproduces every optimizer in the repo exactly
 A stage is ``make(**kwargs) -> (init(params) -> state, apply(state, ctx) -> (state, value))``.
 ``ctx`` is a dict holding everything computed so far in the step: ``g`` (gradient),
 ``delta_raw``, ``delta`` (after ERROR), ``z`` (trace), ``u`` (raw update), ``D`` (outer
-scale or None), ``t`` (step count, from 1), ``gl`` (γλ), ``lr``.
+scale or None), ``t`` (step count, from 1), ``gl`` (γλ), ``lr``, and ``diag``, a dict
+a stage may write scalar diagnostics into (they are returned in the update's info).
+
+An ERROR stage may return a third function ``bound(state, b, t) -> b'``: given that
+|input| <= b, the bound on |output| under the stage's *new* state.  It is what caps
+``corr``.
 """
 
 from __future__ import annotations
@@ -65,6 +80,11 @@ def _dot_div(a, b, d):
     return sum(jnp.sum(x * y / k) for x, y, k in zip(leaves(a), leaves(b), leaves(d)))
 
 
+def _dot3(a, b, c):
+    """Σ a·b·c over all leaves."""
+    return sum(jnp.sum(x * y * w) for x, y, w in zip(leaves(a), leaves(b), leaves(c)))
+
+
 def _l1_div(z, d):
     if d is None:
         return sum(jnp.sum(jnp.abs(x)) for x in leaves(z))
@@ -85,7 +105,7 @@ def _scalar_state(params):
 @register(ERROR, "clip")
 def error_clip(c: float = 1.0):
     """δ clipped to [-c, c] (AQ(λ); also the derivative of a Huber loss)."""
-    return _no_state, (lambda st, d, t: (st, jnp.clip(d, -c, c)))
+    return _no_state, (lambda st, d, t: (st, jnp.clip(d, -c, c))), (lambda st, b, t: jnp.minimum(b, c))
 
 
 @register(ERROR, "adaptive_clip")
@@ -97,7 +117,10 @@ def error_adaptive_clip(c: float = 20.0, beta: float = 0.9998):
         cap = c * jnp.sqrt(sq / (1.0 - _pow(beta, t)))
         return sq, jnp.sign(d) * jnp.minimum(jnp.abs(d), cap)
 
-    return _scalar_state, apply
+    def bound(sq, b, t):   # ``sq`` already holds this step's δ
+        return jnp.minimum(b, c * jnp.sqrt(sq / (1.0 - _pow(beta, t))))
+
+    return _scalar_state, apply, bound
 
 
 @register(ERROR, "normalize")
@@ -129,6 +152,63 @@ def inner_rms(beta: float = 0.999, eps: float = 1e-8):
         return m, tmap(lambda m: jnp.where(m == 0, 0.0, 1.0 / jnp.sqrt(m / bc.astype(m.dtype) + eps)).astype(m.dtype), m)
 
     return _zeros, apply
+
+
+def _nlms_guard(pbar, ctx, eta_n, guard):
+    """Scale the unit-step P̄ by one scalar so that n = lr·<g, P̄ g>, the first-order
+    relative change of the prediction at the current input, cannot exceed ``eta_n``.
+    ``hard``: P = P̄ / max(1, n/η).  ``smooth``: P = P̄ / (1 + n/η).  n depends on the
+    current input and the past only, never on the next state."""
+    n = jnp.asarray(ctx["lr"], ctx["t"].dtype) * _dot3(ctx["g"], pbar, ctx["g"])
+    if guard == "hard":
+        shrink = 1.0 / jnp.maximum(1.0, n / eta_n)
+    else:
+        shrink = 1.0 / (1.0 + n / eta_n)
+    ctx["diag"].update(guard_bind=(n > eta_n).astype(jnp.float32), guard_n=n.astype(jnp.float32))
+    return tmap(lambda p: p * shrink.astype(p.dtype), pbar)
+
+
+def _check_guard(eta_n, guard):
+    if guard not in ("hard", "smooth"):
+        raise ValueError(f"guard must be 'hard' or 'smooth', got {guard!r}")
+    if not hasattr(eta_n, "aval") and not 0.0 < float(eta_n) <= 1.0:   # a traced per-lane value is not checked
+        raise ValueError(f"eta_n must be in (0, 1], got {eta_n!r}")
+
+
+@register(INNER, "rms_nlms")
+def inner_rms_nlms(beta: float = 0.999, eps: float = 1e-8, eta_n: float = 0.5, guard: str = "hard"):
+    """FSD's RMS scale followed by the NLMS guard (the RMS cells of the TO-BIT 2x2)."""
+    _check_guard(eta_n, guard)
+    init, rms = inner_rms(beta, eps)
+
+    def apply(m, ctx):
+        m, pbar = rms(m, ctx)
+        return m, _nlms_guard(pbar, ctx, eta_n, guard)
+
+    return init, apply
+
+
+@register(INNER, "bmax_nlms")
+def inner_bmax_nlms(beta: float = 0.9999, eta_n: float = 0.5, guard: str = "hard", floor: float = 1e-3,
+                    floor_beta: float = 0.999):
+    """TO-BIT's bounded step: P̄ = 1/M with M ← max(β·M, |g|, floor·ā), where ā is the
+    bias-corrected running mean (rate ``floor_beta``) of the layer's mean |g|; then the
+    NLMS guard.  The current |g| enters M before P̄ is formed, so |P̄ g| <= 1 for every
+    weight, and the guard only shrinks.  P is 0 where M is still 0."""
+    _check_guard(eta_n, guard)
+
+    def init(params):
+        return {"m": _zeros(params), "a": tmap(lambda p: jnp.zeros((), p.dtype), params)}
+
+    def apply(st, ctx):
+        bc = 1.0 - _pow(floor_beta, ctx["t"])
+        a = tmap(lambda a, g: floor_beta * a + (1.0 - floor_beta) * jnp.mean(jnp.abs(g)).astype(a.dtype), st["a"], ctx["g"])
+        m = tmap(lambda m, g, a: jnp.maximum(jnp.maximum(beta * m, jnp.abs(g)), floor * a / bc.astype(a.dtype)).astype(m.dtype),
+                 st["m"], ctx["g"], a)
+        pbar = tmap(lambda m: jnp.where(m == 0, 0.0, 1.0 / jnp.where(m == 0, 1.0, m)).astype(m.dtype), m)
+        return {"m": m, "a": a}, _nlms_guard(pbar, ctx, eta_n, guard)
+
+    return init, apply
 
 
 # ---------------------------------------------------------------------------- OUTER
@@ -214,6 +294,7 @@ class OpState(NamedTuple):
 class Operator(NamedTuple):
     init: Callable
     update: Callable
+    trace: str = "accumulating"   # "dutch": the agent should supply ``corr`` for value estimators
 
 
 def _build(table, spec):
@@ -235,15 +316,34 @@ def make_operator(
     glob=None,
     error=(),
     momentum: float = 0.0,
+    trace: str = "accumulating",
+    k_clip: bool = True,
+    corr_cap: str = "error",
 ) -> Operator:
     """Build an update operator.  ``inner`` / ``outer`` / ``glob`` are ``None``, a stage
     name, or ``{"kind": name, **kwargs}``; ``error`` is a list of such specs applied in
     order.  The returned ``update`` has the TraceOptimizer signature plus two optional
     arguments: ``rho`` (multiplies the old trace: 0 cuts it *before* the new gradient is
-    added) and ``extra`` (a direction added to the raw update without entering the trace)."""
+    added) and ``extra`` (a direction added to the raw update without entering the trace).
+
+    ``trace="dutch"`` uses the dutch trace (``k_clip=False`` drops the clip of k, which
+    keeps the linear equivalence for any features but loses the per-weight bound), and
+    enables the third optional argument ``corr``: the scalar dV = f_θ(x) - f_old of
+    true-online TD(λ).  It is added after the ERROR stages, so their statistics see δ
+    only, and capped (``corr_cap``) at the ERROR stages' current bound (``"error"``; no
+    cap without a clipping stage), at |δ̃| (``"delta"``) or not at all (``"none"``)."""
     gl = gamma * lamda
     s_inner, s_outer, s_glob = _build(INNER, inner), _build(OUTER, outer), _build(GLOBAL, glob)
     s_error = [_build(ERROR, e) for e in (error or ())]
+    if trace not in ("accumulating", "dutch"):
+        raise ValueError(f"trace must be 'accumulating' or 'dutch', got {trace!r}")
+    if corr_cap not in ("error", "delta", "none"):
+        raise ValueError(f"corr_cap must be 'error', 'delta' or 'none', got {corr_cap!r}")
+    dutch = trace == "dutch"
+    if dutch and (s_outer or s_glob or momentum):
+        raise ValueError("trace='dutch' needs the step size inside the trace: no outer, glob or momentum stage")
+    if dutch and any(len(e) < 3 for e in s_error):
+        raise ValueError("trace='dutch' supports only ERROR stages that bound the signal (clip, adaptive_clip)")
 
     def init(params):
         return OpState(
@@ -256,16 +356,21 @@ def make_operator(
             error=tuple(e[0](params) for e in s_error),
         )
 
-    def update(state: OpState, params, grad, delta, reset=False, rho=1.0, extra=None):
+    def update(state: OpState, params, grad, delta, reset=False, rho=1.0, extra=None, corr=None):
+        if corr is not None and not dutch:
+            raise ValueError("corr needs trace='dutch'")
         t = state.t + 1
         dt = _dtype(params)
         tf = t.astype(dt)
-        ctx = {"g": grad, "delta_raw": delta, "t": tf, "gl": gl, "lr": lr}
+        diag = {}
+        ctx = {"g": grad, "delta_raw": delta, "t": tf, "gl": gl, "lr": lr, "diag": diag}
 
         # ERROR: shape the scalar signal
-        d, err_states = jnp.asarray(delta, dt), []
-        for (_, apply), st in zip(s_error, state.error):
-            st, d = apply(st, d, tf)
+        d, err_states, d_bound = jnp.asarray(delta, dt), [], jnp.asarray(jnp.inf, dt)
+        for stage, st in zip(s_error, state.error):
+            st, d = stage[1](st, d, tf)
+            if dutch:
+                d_bound = stage[2](st, d_bound, tf)
             err_states.append(st)
         ctx["delta"] = d
 
@@ -274,11 +379,36 @@ def make_operator(
         if s_inner:
             inner_state, p = s_inner[1](state.inner, ctx)
             g = tmap(lambda p, g: p * g, p, grad)
-        z = tmap(lambda z, g: (rho * gl) * z + g, state.z, g)
+        if dutch:
+            # k = <z_prev, g> with the true trace lr·z: how much of the new gradient the
+            # trace already covers.  Clipped so the dutch factor 1 - ρ·γλ·k stays in [0, 1].
+            live = jnp.asarray(rho, dt) != 0
+            k_raw = jnp.asarray(lr, dt) * _dot_div(state.z, grad, None)
+            k_max = jnp.where(jnp.asarray(gl, dt) > 0, 1.0 / jnp.maximum(jnp.asarray(gl, dt), 1e-30), jnp.inf)
+            k = jnp.clip(k_raw, 0.0, k_max) if k_clip else k_raw
+            fac = (1.0 - rho * gl * k).astype(dt)
+            z = tmap(lambda z, g: (rho * gl) * z + fac.astype(z.dtype) * g, state.z, g)
+            diag.update(k=jnp.where(live, k_raw, 0.0).astype(jnp.float32),
+                        k_lo=(live & (k_raw < 0.0)).astype(jnp.float32),
+                        k_hi=(live & (k_raw > k_max)).astype(jnp.float32))
+        else:
+            z = tmap(lambda z, g: (rho * gl) * z + g, state.z, g)
         ctx["z"] = z
 
         # raw update
-        u = tmap(lambda z: d.astype(z.dtype) * z, z)
+        if corr is None:
+            u = tmap(lambda z: d.astype(z.dtype) * z, z)
+        else:
+            # true-online correction; with ρ = 0 the trace is P ⊙ g and the two dv terms cancel
+            dv_raw = jnp.where(live, jnp.asarray(corr, dt), 0.0)
+            cap = {"error": d_bound, "delta": jnp.abs(d), "none": jnp.asarray(jnp.inf, dt)}[corr_cap]
+            dv = jnp.clip(dv_raw, -cap, cap)
+            u = tmap(lambda z, g: (d + dv).astype(z.dtype) * z - dv.astype(z.dtype) * g, z, g)
+            abs_d, abs_dv = jnp.abs(jnp.asarray(delta, dt)), jnp.abs(dv_raw)
+            diag.update(abs_dv=abs_dv.astype(jnp.float32),
+                        dv_bind=(abs_dv > cap).astype(jnp.float32),
+                        dv_ratio=jnp.minimum(abs_dv / jnp.maximum(abs_d, 1e-12), 1e3).astype(jnp.float32),
+                        dv_gt_1pct=(abs_dv > 1e-2 * abs_d).astype(jnp.float32))
         if extra is not None:   # a direction that skips the trace but keeps the inner scale
             if s_inner:
                 extra = tmap(lambda p, e: p * e, p, extra)
@@ -307,9 +437,10 @@ def make_operator(
         keep = 1.0 - jnp.asarray(reset, jnp.float32)
         z = tmap(lambda z: z * keep.astype(z.dtype), z)
         info = {"step_size": scale.astype(jnp.float32), "trace_l1": _l1_div(ctx["z"], None).astype(jnp.float32)}   # trace before the reset
+        info.update(diag)
         return params, OpState(z, m_state, t, inner_state, outer_state, glob_state, tuple(err_states)), info
 
-    return Operator(init, update)
+    return Operator(init, update, trace)
 
 
 # Every optimizer in the repo as a configuration of the operator.
@@ -340,6 +471,12 @@ PRESETS: dict[str, dict] = {
         "error": [{"kind": "clip", "c": 1.0}],
     },
     "fsd": {"lr": 1e-4, "inner": {"kind": "rms", "beta": 0.999, "eps": 1e-8}},
+    # TO-BIT (new, unvalidated): bounded max step + NLMS guard inside a dutch trace; the
+    # agent adds the true-online correction.  ``tobit_rms`` keeps FSD's RMS statistic.
+    # ``trace="accumulating"`` on either gives the other column of the 2x2.
+    "tobit": {"lr": 1e-4, "inner": {"kind": "bmax_nlms", "beta": 0.9999, "eta_n": 0.5, "guard": "hard"}, "trace": "dutch"},
+    "tobit_rms": {"lr": 1e-4, "inner": {"kind": "rms_nlms", "beta": 0.999, "eps": 1e-8, "eta_n": 0.5, "guard": "hard"},
+                  "trace": "dutch"},
     "adam": {"lamda": 0.0, "lr": 1e-3, "momentum": 0.9, "outer": {"kind": "rms_update", "beta": 0.999, "eps": 1e-8}},
 }
 

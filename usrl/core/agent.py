@@ -27,7 +27,8 @@ Per environment step the runner calls, in this order::
 A method is a subclass that declares its estimators (``add``) and fills in ``act``,
 ``signal``, ``terms`` and, if needed, ``next_action``.  Every method logs the same
 diagnostics: ``abs_td``, ``value`` and per estimator ``<name>_step_size`` /
-``<name>_trace_l1``.
+``<name>_trace_l1``, plus whatever the estimator's operator stages report
+(``<name>_guard_bind``, ``<name>_k_lo``, ``<name>_dv_ratio``, ... for ``trace: dutch``).
 
 All hooks receive the same ``key``; a hook that needs several random draws splits it
 (``jax.random.split(key, n)[i]``), so two hooks can share a draw by using the same index.
@@ -111,23 +112,26 @@ class Signal(NamedTuple):
     """Block 1's output.  ``delta`` drives learning; ``value`` is the prediction at
     (s, a) in reward units; ``reset`` clears traces after this step; ``rho`` multiplies
     the old trace (0 cuts it before the new gradient is added); ``aux`` carries whatever
-    ``terms`` needs (usually the gradient of the prediction)."""
+    ``terms`` needs (usually the gradient of the prediction); ``corr`` is the true-online
+    correction dV for the critic (``true_online_corr``), else None."""
 
     delta: Any
     value: Any
     reset: Any
     rho: Any = 1.0
     aux: Any = None
+    corr: Any = None
 
 
 class Term(NamedTuple):
-    """One estimator's update: ``operator.update(grad, delta, reset, rho, extra)``."""
+    """One estimator's update: ``operator.update(grad, delta, reset, rho, extra, corr)``."""
 
     grad: Any
     delta: Any
     reset: Any = False
     rho: Any = 1.0
     extra: Any = None
+    corr: Any = None
 
 
 class Agent:
@@ -275,10 +279,31 @@ class Agent:
         for name, t in terms.items():
             # A static, per-estimator XLA fusion boundary inside the compiled update.
             grad = jax.lax.optimization_barrier(t.grad) if name == self.gradient_barrier else t.grad
-            params, opt, i = self.ops[name].update(state[name + "_opt"], state[name], grad, t.delta, t.reset, t.rho, t.extra)
+            kw = {} if t.corr is None else {"corr": t.corr}
+            params, opt, i = self.ops[name].update(state[name + "_opt"], state[name], grad, t.delta, t.reset, t.rho, t.extra, **kw)
             state = dict(state, **{name: params, name + "_opt": opt})
-            info[name + "_step_size"], info[name + "_trace_l1"] = i["step_size"], i["trace_l1"]
+            info.update({f"{name}_{k}": v for k, v in i.items()})   # step_size, trace_l1 (+ stage diagnostics)
         return state, info
+
+    # ---- true-online correction (operators with ``trace: dutch``) -------------------
+    @property
+    def true_online(self) -> bool:
+        """Does the critic get the true-online correction dV?  Yes when its operator uses
+        the dutch trace, unless ``dv_correction: false``."""
+        op = self.ops.get(self.critic)
+        on = op is not None and op.trace == "dutch" and bool(self.cfg.get("dv_correction", True))
+        if on and (S.popart_enabled(self) or S.center_enabled(self)):
+            raise ValueError("the true-online correction is not defined with PopArt or reward centering")
+        return on
+
+    def true_online_corr(self, state, f, f_old, valid, boot, keep):
+        """dV = f_θt(x_t) - f_old, where ``f_old`` is last step's bootstrap value at the same
+        (already normalised) input, computed *before* last step's update; 0 unless ``valid``.
+        Caches this step's pre-update bootstrap value(s) ``boot`` for the next step and
+        marks them usable iff ``keep`` (false at an episode end and after a trace reset)."""
+        c = self.critic
+        dv = jnp.where(jnp.logical_and(state[c + "_fold_ok"], valid), f - f_old, 0.0).astype(self.dtype)
+        return dict(state, **{c + "_fold": boot.astype(self.dtype), c + "_fold_ok": jnp.asarray(keep, bool)}), dv
 
     # ---- preprocessing (the experience row) ---------------------------------------
     def init(self, key) -> dict:

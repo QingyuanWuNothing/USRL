@@ -142,11 +142,19 @@ def init_value_map(agent, state: dict) -> dict:
 # ---------------------------------------------------------------- the TD error
 
 
-def td_error(agent, state, name, tr, predict, bootstrap):
+def td_error(agent, state, name, tr, predict, bootstrap, has_aux=False):
     """δ for the estimator ``name``.  ``predict(params)`` is the scalar prediction f(s,a);
     ``bootstrap(params)`` is B[f](s′).  Returns (state, δ, value, ∇f) where ``value`` is
-    the prediction in reward units (for logging)."""
+    the prediction in reward units (for logging).  With ``has_aux``, ``bootstrap`` returns
+    (B[f](s′), aux) and aux (no gradient, pre-update parameters) is returned fifth."""
     params = state[name]
+    if has_aux:
+        if popart_enabled(agent):
+            raise ValueError("has_aux is not supported with PopArt")
+        f, grad = jax.value_and_grad(predict)(params)
+        boot, aux = jax.lax.stop_gradient(bootstrap(params))
+        delta = tr.r + agent.gamma * boot * tr.cont - f + center_offset(agent, state, tr.cont)
+        return state, delta, f, grad, aux
     if popart_enabled(agent):
         boot = unnormalize(agent, state, jax.lax.stop_gradient(bootstrap(params)))
         y_raw = tr.r + agent.gamma * tr.cont * boot
