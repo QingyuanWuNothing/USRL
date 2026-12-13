@@ -1,0 +1,15 @@
+# Step 0 of the rotation-servo study: LOGGING ONLY, no change to training.
+# Existing presets with per-layer diagnostics switched on: for every LayerNorm layer the
+# weight norm (<e>_L<l>_norm), the realized rotation per step (<e>_L<l>_rot, radians) and
+# the radial share of the update (<e>_L<l>_radial); see usrl/core/rotation.py.
+# Decision rule agreed for the method: it is dead if the layer norms grow by less than
+# about 1.5x AND the rotation per step drifts by less than about 2x over the run.
+name: rotation_logging
+methods: [stream_q_2026, stream_ac_2026, stream_q_2024, stream_ac_2024]
+envs: configs/suites/gpu_minatar.yaml
+seeds: 0-9
+seeds_per_job: 10
+total_steps: 20000000
+overrides: ["agent.rotation_log=true"]
+out: results/rotation_logging   # kept apart from the unlogged runs of the same presets
+slurm: {time: "48:00:00", cpus_per_task: 4, mem: 8G, setup: ["source .venv/bin/activate"]}
