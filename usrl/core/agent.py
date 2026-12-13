@@ -44,6 +44,7 @@ import jax.numpy as jnp
 from .. import nets
 from ..config import num
 from .. import normalizers as N
+from . import overshoot
 from . import signals as S
 from .operator import from_preset
 
@@ -111,23 +112,28 @@ class Signal(NamedTuple):
     """Block 1's output.  ``delta`` drives learning; ``value`` is the prediction at
     (s, a) in reward units; ``reset`` clears traces after this step; ``rho`` multiplies
     the old trace (0 cuts it before the new gradient is added); ``aux`` carries whatever
-    ``terms`` needs (usually the gradient of the prediction)."""
+    ``terms`` needs (usually the gradient of the prediction); ``td`` is the TD error as
+    functions of the parameters (``signals.TDFunctions``), where the method provides it."""
 
     delta: Any
     value: Any
     reset: Any
     rho: Any = 1.0
     aux: Any = None
+    td: Any = None
 
 
 class Term(NamedTuple):
-    """One estimator's update: ``operator.update(grad, delta, reset, rho, extra)``."""
+    """One estimator's update: ``operator.update(grad, delta, reset, rho, extra)``.
+    ``lin`` (optional) is the TD linearization tangent -> scalar at the estimator's
+    current parameters, for the implicit GLOBAL stages."""
 
     grad: Any
     delta: Any
     reset: Any = False
     rho: Any = 1.0
     extra: Any = None
+    lin: Any = None
 
 
 class Agent:
@@ -142,6 +148,10 @@ class Agent:
       ``optimizer_kwargs``; ``<name>_optimizer`` / ``<name>_optimizer_kwargs`` set them
       for one estimator (``pi``, ``v``, ``q``).  ``gamma`` and ``lamda`` are filled in.
     * ``reward_center_eta`` / ``popart_beta``: value map (see core/signals.py).
+    * ``overshoot_diagnostics`` (bool, default False): logging-only measurement of the
+      realized overshoot of the critic's update against every surrogate
+      (core/overshoot.py; ``stream_q`` and ``stream_ac``).  ``overshoot_tol`` /
+      ``overshoot_clip`` set its |δ| guard and the clip of logged ratios.
 
     Preprocessing config keys (all optional):
 
@@ -186,6 +196,7 @@ class Agent:
             self.net_obs_shape = tuple(spec.obs_shape)
         self.nets: dict = {}   # estimator name -> NetDef, in declaration order
         self.ops: dict = {}    # estimator name -> update operator
+        self.overshoot_diagnostics = bool(cfg.get("overshoot_diagnostics", False))
 
     # ---- declaring estimators --------------------------------------------------
     def add(self, name: str, netdef, op=None):
@@ -221,7 +232,10 @@ class Agent:
             params = nets.apply_init_scheme(keys[-1], params, scheme, float(self.cfg.get("sparsity", 0.95)))
         state = dict(zip(names, params))
         state.update({n + "_opt": self.ops[n].init(state[n]) for n in self.ops})
-        return self.init_extra(S.init_value_map(self, state))
+        state = S.init_value_map(self, state)
+        if self.overshoot_diagnostics:
+            state = overshoot.init_state(self, state)
+        return self.init_extra(state)
 
     def init_extra(self, state: dict) -> dict:
         """Add method-specific state (counters, statistics)."""
@@ -230,6 +244,7 @@ class Agent:
     # ---- the hooks a method fills in -------------------------------------------
     act_first: bool = False   # choose a′ before the update (with pre-update parameters)?
     critic: str = ""          # the estimator whose step size drives the differential bias
+    overshoot_supported: bool = False   # does ``signal`` fill ``Signal.td`` for the critic?
 
     def act(self, state, obs, key):
         """Block 4: (state, action) for an observation."""
@@ -255,8 +270,12 @@ class Agent:
         a2 = None
         if self.act_first:
             state, a2 = self.next_action(state, tr, key)
+        before = state
         state, sig = self.signal(state, tr, a2, key)
         state, info = self.learn(state, tr, sig, key)
+        if self.overshoot_diagnostics:   # logging only: a replay of the critic's update on copies
+            state, ov_info = overshoot.measure(self, before, tr, a2, key, state)
+            info = {**info, **ov_info}
         if not self.act_first:
             state, a2 = self.next_action(state, tr, key)
         info = dict(info, abs_td=jnp.abs(sig.delta).astype(jnp.float32), value=jnp.asarray(sig.value, jnp.float32))
@@ -270,18 +289,26 @@ class Agent:
             state = S.update_center(self, state, sig.delta, op_info[self.critic + "_step_size"], sig.reset)
         return state, {**info, **op_info}
 
-    def apply(self, state, terms: dict):
-        info = {}
+    def apply(self, state, terms: dict, probe: str | None = None):
+        """Apply every term's operator.  ``probe`` names an estimator whose operator also
+        reports its applied displacement; the return value then has that as a third item."""
+        info, probed = {}, None
         for name, t in terms.items():
             # A static, per-estimator XLA fusion boundary inside the compiled update.
             grad = jax.lax.optimization_barrier(t.grad) if name == self.gradient_barrier else t.grad
-            params, opt, i = self.ops[name].update(state[name + "_opt"], state[name], grad, t.delta, t.reset, t.rho, t.extra)
+            more = {} if t.lin is None else {"lin": t.lin}
+            if name == probe:
+                more["probe"] = True
+            params, opt, i = self.ops[name].update(state[name + "_opt"], state[name], grad, t.delta, t.reset, t.rho, t.extra, **more)
             state = dict(state, **{name: params, name + "_opt": opt})
             info[name + "_step_size"], info[name + "_trace_l1"] = i["step_size"], i["trace_l1"]
-        return state, info
+            probed = i.get("probe", probed)
+        return (state, info) if probe is None else (state, info, probed)
 
     # ---- preprocessing (the experience row) ---------------------------------------
     def init(self, key) -> dict:
+        if self.overshoot_diagnostics:
+            overshoot.check_supported(self)
         state = self.init_learner(key)
         if self.frame_then_stack:
             state["obs_norm"] = N.obs_norm_init(self.spec.obs_shape[1:], None, self.dtype)

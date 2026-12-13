@@ -33,6 +33,7 @@ from ..core.agent import Agent, Signal, Term, linear_schedule, register_agent, t
 @register_agent("stream_q")
 class StreamQ(Agent):
     critic = "q"
+    overshoot_supported = True
 
     def __init__(self, cfg, spec):
         super().__init__(cfg, spec)
@@ -93,19 +94,21 @@ class StreamQ(Agent):
     # ---- 1 signal --------------------------------------------------------------
     def signal(self, state, tr, a2, key):
         eps = self.epsilon(state["t"])
-        state, delta, value, grad = S.td_error(
-            self, state, "q", tr, lambda p: self.predict(p, tr), lambda p: self.bootstrap(p, tr, a2, eps))
+        predict, bootstrap = (lambda p: self.predict(p, tr)), (lambda p: self.bootstrap(p, tr, a2, eps))
+        state, delta, value, grad = S.td_error(self, state, "q", tr, predict, bootstrap)
         cut = state["last_nongreedy"]
         reset, rho = tr.done, 1.0
         if self.trace_cut == "after":
             reset = jnp.logical_or(tr.done, cut)
         elif self.trace_cut == "before":
             rho = 1.0 - cut.astype(self.dtype)
-        return state, Signal(delta, value, reset, rho, grad)
+        return state, Signal(delta, value, reset, rho, grad, S.TDFunctions(self, tr, predict, bootstrap))
 
     # ---- 2 terms ---------------------------------------------------------------
     def terms(self, state, tr, sig, key):
-        return state, {"q": Term(sig.aux, sig.delta, sig.reset, sig.rho)}, {}
+        # evaluated only by the implicit stages; not defined under PopArt
+        lin = None if S.popart_enabled(self) else (lambda v: sig.td.lin(state["q"], v))
+        return state, {"q": Term(sig.aux, sig.delta, sig.reset, sig.rho, lin=lin)}, {}
 
 
 def c51_project(next_probs, r, discount, atoms, v_min, v_max):
@@ -129,6 +132,8 @@ class StreamC51(StreamQ):
     [A, K] over fixed atoms in [``v_min``, ``v_max``] (``n_atoms``); the target
     distribution at a* = argmax q(s′,·) is projected onto the support and the loss is
     the cross-entropy.  The signal is that loss, descended with the operator (δ = -1)."""
+
+    overshoot_supported = False   # no scalar TD error
 
     def __init__(self, cfg, spec):
         self.n_atoms = int(cfg.get("n_atoms", 200))

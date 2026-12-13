@@ -1,0 +1,14 @@
+# Overshoot measurement pass, control half: see sweeps/overshoot_widths.yaml.
+# State-value critics of the actor-critic presets on one MuJoCo task, widths 128/512/2048,
+# 200k steps, logging-only diagnostic on.  No training change.
+name: overshoot_widths_control
+methods: [stream_ac_2026, intentional_ac]
+envs: [Brax/hopper]
+seeds: 0-4
+seeds_per_job: 5
+total_steps: 200000
+overrides: [agent.overshoot_diagnostics=true]
+grid:
+  agent.hidden: [[128, 128], [512, 512], [2048, 2048]]
+out: results/overshoot_widths
+slurm: {time: "04:00:00", cpus_per_task: 4, mem: 8G, setup: ["source .venv/bin/activate"]}

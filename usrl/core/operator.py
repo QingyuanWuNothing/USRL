@@ -18,7 +18,9 @@ a config entry.  ``PRESETS`` reproduces every optimizer in the repo exactly
 A stage is ``make(**kwargs) -> (init(params) -> state, apply(state, ctx) -> (state, value))``.
 ``ctx`` is a dict holding everything computed so far in the step: ``g`` (gradient),
 ``delta_raw``, ``delta`` (after ERROR), ``z`` (trace), ``u`` (raw update), ``D`` (outer
-scale or None), ``t`` (step count, from 1), ``gl`` (γλ), ``lr``.
+scale or None), ``t`` (step count, from 1), ``gl`` (γλ), ``lr``, ``P`` (inner scale or
+None), ``momentum`` and ``lin`` (the optional linearization of the TD error passed to
+``update``: tangent -> <tangent, ∇f(s,a) − γ·c·∇B[f](s′)>, or None).
 """
 
 from __future__ import annotations
@@ -198,6 +200,69 @@ def global_intentional(eta: float = 0.25, use_sigma: bool = True, floor: float =
     return _scalar_state, apply
 
 
+def state_contraction(ctx):
+    """k_s = max(<w, g>, <g, P g>) with w = z ⊘ D the applied direction and P the metric
+    of the step (inner scale and/or 1/D): a contraction estimate that reads s only."""
+    wg = _dot_div(ctx["z"], ctx["g"], ctx["D"])
+    pg = ctx["g"] if ctx.get("P") is None else tmap(lambda p, g: p * g, ctx["P"], ctx["g"])
+    return jnp.maximum(wg, _dot_div(ctx["g"], pg, ctx["D"]))
+
+
+def _implicit_parts(ctx, floor: str):
+    """(k_floor, κ) for the implicit stages.  κ is one forward-mode JVP of
+    θ -> f(s,a) − γ·c·B[f](s′) along w = z ⊘ D."""
+    if ctx.get("lin") is None:
+        raise ValueError("the implicit stages need the TD linearization: pass lin= to Operator.update "
+                         "(stream_q and stream_ac do this for their critic)")
+    if ctx.get("momentum"):
+        raise ValueError("the implicit stages assume the applied direction is z ⊘ D: momentum is not supported")
+    if floor not in ("state", "trace"):
+        raise ValueError(f"floor must be 'state' or 'trace', got {floor!r}")
+    w = ctx["z"] if ctx["D"] is None else tmap(lambda z, d: z / d, ctx["z"], ctx["D"])
+    kappa = jnp.asarray(ctx["lin"](w), ctx["t"].dtype)
+    k = state_contraction(ctx) if floor == "state" else _dot_div(ctx["z"], ctx["z"], ctx["D"])
+    return jnp.asarray(k, ctx["t"].dtype), kappa
+
+
+@register(GLOBAL, "implicit_state")
+def global_implicit_state(eta: float = 0.5, floor: str = "state"):
+    """Arm M of the "state-predictable implicit step" (REFUTED on toy problems, unvalidated
+    on deep nets; kept so the claim can be re-tested):
+
+        β = lr / (1 + lr·max(k_s, κ)/η),   k_s = max(<w, g>, <g, P g>),   κ = JVP along w.
+
+    Algebra that does hold: β ≤ lr, β·max(k_s, κ) < η, and so the first-order
+    xi = β·κ·δ̃/δ < η whenever κ ≥ 0 and |δ̃| ≤ |δ|.  What does not hold: with a trace
+    (λ > 0) the state-only floor k_s does not stabilise linear TD(λ) at large lr
+    (tests/test_overshoot.py documents a diverging case); ``floor="trace"`` replaces k_s
+    by <z, z ⊘ D>, which is published implicit TD(λ) (Tamar et al. 2014; Kim et al. 2025)."""
+
+    def apply(st, ctx):
+        k, kappa = _implicit_parts(ctx, floor)
+        return st, 1.0 / (1.0 + ctx["lr"] * jnp.maximum(k, kappa) / eta)
+
+    return _no_state, apply
+
+
+@register(GLOBAL, "implicit_jvp")
+def global_implicit_jvp(eta: float = 0.5, b: float = 0.999, floor: str = "state", ratio_floor: float = 1e-12):
+    """Arm P (REFUTED on toy problems, unvalidated on deep nets):
+
+        β = lr / (1 + lr·k_s·r̄/η),   then   r̄ ← b·r̄ + (1−b)·max(κ/k_s, 1),   r̄₀ = 1.
+
+    β depends on s and on the history only (this step's κ enters r̄ after β is fixed), so
+    β ≤ lr and β·k_s ≤ η/r̄ ≤ η.  The bound on xi holds on average only.  The same
+    weakness as arm M applies when a trace is used with ``floor="state"``."""
+
+    def apply(rbar, ctx):
+        k, kappa = _implicit_parts(ctx, floor)
+        alpha = 1.0 / (1.0 + ctx["lr"] * k * rbar / eta)
+        ratio = jnp.maximum(kappa / jnp.maximum(k, ratio_floor), 1.0)
+        return (b * rbar + (1.0 - b) * ratio).astype(rbar.dtype), alpha
+
+    return (lambda params: jnp.ones((), _dtype(params))), apply
+
+
 # ---------------------------------------------------------------------------- the operator
 
 
@@ -238,9 +303,13 @@ def make_operator(
 ) -> Operator:
     """Build an update operator.  ``inner`` / ``outer`` / ``glob`` are ``None``, a stage
     name, or ``{"kind": name, **kwargs}``; ``error`` is a list of such specs applied in
-    order.  The returned ``update`` has the TraceOptimizer signature plus two optional
+    order.  The returned ``update`` has the TraceOptimizer signature plus optional
     arguments: ``rho`` (multiplies the old trace: 0 cuts it *before* the new gradient is
-    added) and ``extra`` (a direction added to the raw update without entering the trace)."""
+    added), ``extra`` (a direction added to the raw update without entering the trace),
+    ``lin`` (callable tangent -> <tangent, ∇f(s,a) − γ·c·∇B[f](s′)>, read by the implicit
+    GLOBAL stages as ``ctx["lin"]``) and ``probe`` (True adds ``info["probe"]``: the applied
+    displacement Δθ and the quantities the overshoot surrogates are built from, see
+    core/overshoot.py)."""
     gl = gamma * lamda
     s_inner, s_outer, s_glob = _build(INNER, inner), _build(OUTER, outer), _build(GLOBAL, glob)
     s_error = [_build(ERROR, e) for e in (error or ())]
@@ -256,11 +325,11 @@ def make_operator(
             error=tuple(e[0](params) for e in s_error),
         )
 
-    def update(state: OpState, params, grad, delta, reset=False, rho=1.0, extra=None):
+    def update(state: OpState, params, grad, delta, reset=False, rho=1.0, extra=None, lin=None, probe=False):
         t = state.t + 1
         dt = _dtype(params)
         tf = t.astype(dt)
-        ctx = {"g": grad, "delta_raw": delta, "t": tf, "gl": gl, "lr": lr}
+        ctx = {"g": grad, "delta_raw": delta, "t": tf, "gl": gl, "lr": lr, "P": None, "lin": lin, "momentum": momentum}
 
         # ERROR: shape the scalar signal
         d, err_states = jnp.asarray(delta, dt), []
@@ -273,6 +342,7 @@ def make_operator(
         inner_state, g = state.inner, grad
         if s_inner:
             inner_state, p = s_inner[1](state.inner, ctx)
+            ctx["P"] = p
             g = tmap(lambda p, g: p * g, p, grad)
         z = tmap(lambda z, g: (rho * gl) * z + g, state.z, g)
         ctx["z"] = z
@@ -307,9 +377,29 @@ def make_operator(
         keep = 1.0 - jnp.asarray(reset, jnp.float32)
         z = tmap(lambda z: z * keep.astype(z.dtype), z)
         info = {"step_size": scale.astype(jnp.float32), "trace_l1": _l1_div(ctx["z"], None).astype(jnp.float32)}   # trace before the reset
+        if probe:
+            info["probe"] = _probe(ctx, scale, step, params)
         return params, OpState(z, m_state, t, inner_state, outer_state, glob_state, tuple(err_states)), info
 
     return Operator(init, update)
+
+
+def _probe(ctx, scale, step, params):
+    """Logging-only quantities of one step (see core/overshoot.py)."""
+    z, big_d = ctx["z"], ctx["D"]
+    div = (lambda x: x) if big_d is None else (lambda x: tmap(lambda a, k: a / k, x, big_d))
+    return {
+        "dtheta": tmap(lambda p, s: scale.astype(p.dtype) * s, params, div(step)),   # θ⁺ − θ as applied
+        "w": div(z),                                    # traced direction z ⊘ D (no δ, no step size)
+        "delta": ctx["delta"],                          # δ̃ (after ERROR)
+        "scale": scale,                                 # lr · α
+        "z_l1": _l1_div(z, big_d),                      # ‖z ⊘ D‖₁        (ObGD)
+        "zz": _dot_div(z, z, big_d),                    # <z, z ⊘ D>      (Intentional, implicit TD(λ))
+        "gg": _dot_div(ctx["g"], ctx["g"], big_d),      # <g, g ⊘ D>      (Intentional's σ)
+        "ks": state_contraction(ctx),                   # k_s             (state-only floor)
+        "gl": jnp.asarray(ctx["gl"], scale.dtype),
+        "t": ctx["t"],
+    }
 
 
 # Every optimizer in the repo as a configuration of the operator.

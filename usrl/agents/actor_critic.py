@@ -40,6 +40,7 @@ def gauss_entropy(std):
 @register_agent("stream_ac")
 class StreamAC(Agent):
     critic = "v"
+    overshoot_supported = True
 
     def __init__(self, cfg, spec):
         super().__init__(cfg, spec)
@@ -92,9 +93,9 @@ class StreamAC(Agent):
 
     # ---- 1 signal ----------------------------------------------------------------
     def signal(self, state, tr, a2, key):
-        state, delta, value, grad = S.td_error(
-            self, state, "v", tr, lambda p: self.predict(p, tr), lambda p: self.bootstrap(p, tr))
-        return state, Signal(delta, value, tr.done, 1.0, grad)
+        predict, bootstrap = (lambda p: self.predict(p, tr)), (lambda p: self.bootstrap(p, tr))
+        state, delta, value, grad = S.td_error(self, state, "v", tr, predict, bootstrap)
+        return state, Signal(delta, value, tr.done, 1.0, grad, S.TDFunctions(self, tr, predict, bootstrap))
 
     # ---- 2 terms -----------------------------------------------------------------
     def terms(self, state, tr, sig, key):
@@ -117,5 +118,7 @@ class StreamAC(Agent):
             ema = tmap(lambda m, g: self.entropy_beta * m + (1.0 - self.entropy_beta) * g, state["ent_ema"], g_ent)
             state = dict(state, ent_ema=ema)
             extra = tmap(lambda m: self.entropy_coeff * m, ema)
-        terms = {"pi": Term(g_pi, delta, sig.reset, 1.0, extra), "v": Term(sig.aux, delta, sig.reset)}
+        # the TD linearization is evaluated only by the implicit stages; not defined under PopArt
+        lin = None if S.popart_enabled(self) else (lambda v: sig.td.lin(state["v"], v))
+        terms = {"pi": Term(g_pi, delta, sig.reset, 1.0, extra), "v": Term(sig.aux, delta, sig.reset, lin=lin)}
         return state, terms, {"entropy": ent.astype(jnp.float32)}

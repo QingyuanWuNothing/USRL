@@ -198,6 +198,8 @@ Rows use the exact preset names accepted by `usrl-run --method`. ✔ means the p
 | `diff_stream_q` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `dqn1` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `iac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `implicit_q_lambda_jvp` (experimental, refuted on toys) | ✔ | ✔ | × | × | × | × | × | × | × |
+| `implicit_q_lambda_state` (experimental, refuted on toys) | ✔ | ✔ | × | × | × | × | × | × | × |
 | `intentional_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `intentional_q` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `popart_stream_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
@@ -279,6 +281,7 @@ usrl/
     agent.py       Agent base: preprocessing and the ONE update template (signal -> terms -> operator -> next action)
     signals.py     block 1: backups (max, sampled, expected), value maps (differential, PopArt), the TD error
     operator.py    block 3: the five-stage update operator; every optimizer is a preset of it
+    overshoot.py   logging-only measurement of the critic update's realized overshoot vs. each surrogate
   agents/
     q.py               stream_q, stream_c51        action values, discrete actions
     actor_critic.py    stream_ac                   state-value critic, likelihood-ratio actor
@@ -296,7 +299,7 @@ tests/             components vs. NumPy ports of the official code; agent semant
                    `pytest -m smoke` runs every preset on every suite it supports
 ```
 
-28 of the 33 presets are configurations of five agent classes; a preset reads as a list
+30 of the 35 presets are configurations of five agent classes; a preset reads as a list
 of the framework's choices:
 
 | Preset | Agent | What distinguishes it in the YAML |
@@ -305,6 +308,7 @@ of the framework's choices:
 | `stream_sarsa_*` | `stream_q` | `backup: sampled` |
 | `q_lambda_classic`, `q_learning` | `stream_q` | operator `sgd`, no normalization, dense init |
 | `intentional_q`, `aq_lambda`, `q_lambda_fsd` | `stream_q` | operator `intentional` / `aq_lambda` / `fsd` |
+| `implicit_q_lambda_state` / `_jvp` (experimental) | `stream_q` | `intentional_q` with GLOBAL stage `implicit_state` / `implicit_jvp` |
 | `stream_dqn_adam` | `stream_q` | operator `adam` with `error: clip` (= Smooth-L1), no trace |
 | `diff_stream_*`, `popart_stream_*` | `stream_q` / `stream_ac` | `reward_center_eta` / `popart_beta` |
 | `stream_ac_*`, `iac`, `ac_lambda_classic`, `intentional_ac`, `ac_lambda_fsd` | `stream_ac` | operators; `entropy: trace/ema` |
@@ -326,7 +330,8 @@ of the framework's choices:
   estimator's operator, choose the next action. A method only fills in those hooks, so
   two methods can be compared hook by hook, and a breakpoint or a log line in the
   template covers all of them. Every method logs `abs_td`, `value` and, per estimator,
-  `<name>_step_size` and `<name>_trace_l1`.
+  `<name>_step_size` and `<name>_trace_l1`; `agent.overshoot_diagnostics=true` adds the
+  overshoot measurement of the critic's update (see "Overshoot diagnostics").
 * **Everything a paper changed is a config key**, not a fork: `backup`, `act_first`,
   `trace_cut`, `optimizer` (+ stage overrides), `init`, `reward_scaling`,
   `time_feature`, `bootstrap_on_truncation`, `obs_norm_shared_axis` / `obs_norm_mode`.
@@ -398,6 +403,45 @@ class MyQ(StreamQ):
 `self.add(name, self.make_net(heads), self.make_op(name))` in `__init__` declares another
 estimator; its parameters appear in `state[name]`, and `terms` decides what it learns from.
 Preprocessing, initialization, the value maps and logging are inherited.
+
+### Overshoot diagnostics (logging only)
+
+`--set agent.overshoot_diagnostics=true` works with every `stream_q` / `stream_ac` preset
+and changes no training behaviour (parameters and actions are identical with it on or
+off). For the critic's update it adds `ov_*` columns to `diagnostics.csv`: the realized
+overshoot xi = (δ − δ⁺)/δ, where δ⁺ is the TD error of the same transition after the
+update; its first-order prediction from one forward-mode linearization along the
+displacement the operator applied; and what ObGD (`ov_xi_obgd`), Intentional
+(`ov_xi_int`), implicit TD(λ) (`ov_xi_zz`) and a state-only floor (`ov_xi_ks`) would
+predict for the same step.
+
+```bash
+usrl-run --method stream_q_2026 --env JAX/CartPole-v1 --seeds 0-1 --total-steps 20000 \
+    --device cpu --set agent.overshoot_diagnostics=true
+python -m usrl.analysis.overshoot results --out report/overshoot   # predicted vs realized, per surrogate
+```
+
+| Columns | Meaning |
+|---|---|
+| `ov_valid` | fraction of steps with \|δ\| above the guard; divide the ratio and rate columns by it |
+| `ov_xi`, `ov_xi_{jvp,obgd,int,zz,ks}` | realized xi and each prediction (masked, clipped to ±10) |
+| `ov_xi_sq`, `ov_xi_*_sq`, `ov_xi_*_x` | second and cross moments, for correlation and RMSE against xi |
+| `ov_d2`, `ov_d_real`, `ov_d_jvp` | δ², δ(δ − δ⁺), δ·(first-order drop): δ²-weighted xi as a ratio of sums |
+| `ov_kappa`, `ov_ks`, `ov_zz`, `ov_z_l1` | κ, k_s, ⟨z, z ⊘ D⟩, ‖z ⊘ D‖₁ |
+| `ov_rate_xi_gt1`, `ov_rate_xi_neg`, `ov_rate_jvp_gt1`, `ov_rate_xi_clipped` | rates of overshoot, of \|δ\| growing, of predicted overshoot, of the clip binding |
+| `ov_rate_kappa_neg`, `ov_rate_kappa_gt_ks`, `ov_rate_obgd_violated` | rates of κ < 0, κ > k_s, and of ObGD's bound failing |
+
+Definitions, the reasons for logging moments and components instead of means of ratios,
+and the limits (max backups, PopArt, cost) are in `docs/unified_framework.md` §2.8 and
+`usrl/core/overshoot.py`. `sweeps/overshoot_widths.yaml` and
+`sweeps/overshoot_widths_control.yaml` describe the planned width study (not yet run).
+
+**Experimental, refuted on toy problems, unvalidated on deep nets:** the GLOBAL stages
+`implicit_state` and `implicit_jvp` (presets `implicit_q_lambda_state`,
+`implicit_q_lambda_jvp`) shrink the step with a state-only contraction estimate and a
+JVP-measured one. With eligibility traces their state-only floor does not stabilise even
+linear TD(λ) (a test documents a diverging case), and the floor that does is published
+implicit TD(λ). They are in the repo so the claim can be re-tested, not as methods to use.
 
 ## Fidelity to the official implementation
 

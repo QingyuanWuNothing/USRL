@@ -8,6 +8,9 @@ One TD error for every value-based estimator::
 * value maps      ``reward_center_eta > 0``: differential TD (μ = a learned bias b);
                   ``popart_beta > 0``: PopArt (σ, μ from running target statistics).
 * ``td_error``    computes δ, the prediction and its gradient under the active map.
+* ``TDFunctions`` the same δ as functions of the parameters: re-evaluation after an
+                  update and the forward-mode linearization (core/overshoot.py, the
+                  implicit GLOBAL stages).
 
 To try a new Bellman operator, register a backup; to try a new target normalization,
 add a branch to ``td_error``.
@@ -158,3 +161,27 @@ def td_error(agent, state, name, tr, predict, bootstrap):
     boot = jax.lax.stop_gradient(bootstrap(params))
     delta = tr.r + agent.gamma * boot * tr.cont - f + center_offset(agent, state, tr.cont)
     return state, delta, f, grad
+
+
+class TDFunctions:
+    """The TD error of one transition as functions of the estimator's parameters.
+
+    * ``delta(params, state)``  δ with the same target definition as ``td_error``
+      (bootstrap from ``params``; ``state`` supplies the differential bias).
+    * ``lin(params, tangent)``  <tangent, ∇f(s,a) − γ·c·∇B[f](s′)> by one forward-mode
+      JVP at ``params``: minus the directional derivative of δ, differentiating through
+      the bootstrap target as well.
+
+    Not defined under PopArt (the target statistics move with every step)."""
+
+    def __init__(self, agent, tr, predict, bootstrap):
+        self.agent, self.tr, self.predict, self.bootstrap = agent, tr, predict, bootstrap
+
+    def residual(self, params):
+        return self.predict(params) - self.agent.gamma * self.tr.cont * self.bootstrap(params)
+
+    def delta(self, params, state):
+        return self.tr.r - self.residual(params) + center_offset(self.agent, state, self.tr.cont)
+
+    def lin(self, params, tangent):
+        return jax.jvp(self.residual, (params,), (tangent,))[1]

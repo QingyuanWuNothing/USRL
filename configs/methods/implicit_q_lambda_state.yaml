@@ -1,0 +1,38 @@
+# EXPERIMENTAL, REFUTED ON TOY PROBLEMS, UNVALIDATED ON DEEP NETS.  Kept so the claim can
+# be re-tested; do not read results from this preset as a recommended method.
+#
+# "State-predictable implicit step", arm M: Intentional Q(lambda) with its GLOBAL stage
+# replaced by   beta = lr / (1 + lr * max(k_s, kappa) / eta),
+#   k_s   = max(<w, g>, <g, g / D>)   (state only; w = z / D is the applied direction)
+#   kappa = <w, grad q(s,a) - gamma c grad max_a q(s',a)>   (one forward-mode JVP).
+# Everything else is intentional_q.yaml, so the two differ in the GLOBAL stage only.
+# Known weakness: with a trace the state-only floor does not stabilise linear TD(lambda)
+# at large lr (tests/test_overshoot.py::test_known_weakness_...); `floor: trace` uses
+# <z, z / D> instead, which is published implicit TD(lambda) and makes kappa redundant.
+agent: stream_q
+source: "idea repair-4 (docs/unified_framework.md §2.8); base settings from intentional_q.yaml"
+common:
+  act_first: false
+  trace_cut: after
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: intentional    # outer: RMS of the gradient; error: adaptive clip
+  optimizer_kwargs: {lr: 1.0, glob: {kind: implicit_state, eta: 0.5, floor: state}}
+  init: sparse_2024
+  sparsity: 0.9
+  layer_norm: true
+  activation: leaky_relu
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  exploration_fraction: 0.2
+  reward_scaling: "2024"
+  reward_reset_on_truncation: false
+  bootstrap_on_truncation: true
+suites:
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128], bootstrap_on_truncation: false}
+    total_steps: 5000000
+  classic:
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000

@@ -223,3 +223,69 @@ What sits outside, and why:
 Equivalence was checked when the code was restructured: every preset reproduced the
 previous implementation's action sequence on a fixed transition stream (exactly for
 discrete actions, to within 1e-3 for continuous ones).
+
+### 2.8 Overshoot measurement pass, and two refuted step-size arms
+
+**The diagnostic (logging only).** `agent.overshoot_diagnostics: true` (off by default;
+`stream_q` and `stream_ac`, any optimizer preset) measures, for the critic's update
+θ → θ⁺ on each transition, how much of the TD error the update actually removed, and
+compares it with what each step-size rule assumes. Parameters, traces and actions are
+the same with the key on or off (`tests/test_overshoot.py`); the code is
+`core/overshoot.py`.
+
+    δ, δ⁺      TD error of the same transition before / after the update (same target definition)
+    xi         (δ − δ⁺)/δ: 0 nothing removed, 1 removed exactly, >1 overshoot, <0 |δ| grew
+    h(θ)       f_θ(s,a) − γ·c·B[f_θ](s′), differentiated through the bootstrap target
+    xi_jvp     jvp(h, Δθ)/δ with Δθ the displacement the operator applied (first-order xi)
+    κ          jvp(h, z ⊘ D): contraction per unit step along the traced direction
+    xi_obgd    step·κ_obgd·max(|δ̃|,1)·‖z ⊘ D‖₁      ObGD's bound on |xi|
+    xi_int     step·sqrt(σ̄·⟨z, z ⊘ D⟩)·δ̃/δ          Intentional's intended fraction
+    xi_zz      step·⟨z, z ⊘ D⟩·δ̃/δ                  implicit TD(λ)
+    xi_ks      step·k_s·δ̃/δ,  k_s = max(⟨w,g⟩, ⟨g,Pg⟩)  state-only floor (w = z ⊘ D)
+
+Each surrogate is evaluated as "what this rule would predict for the step that was
+taken", so the columns are comparable across presets. `diagnostics.csv` holds interval
+means, and a mean of ratios is fragile (xi is undefined at δ = 0), so three things are
+logged side by side:
+
+| Columns | Meaning |
+|---|---|
+| `ov_valid` | fraction of steps with \|δ\| > `overshoot_tol` (1e-6). Ratios and rates below are 0 on the other steps: divide by this column for the mean over valid steps. |
+| `ov_xi`, `ov_xi_jvp`, `ov_xi_obgd`, `ov_xi_int`, `ov_xi_zz`, `ov_xi_ks` | realized xi and each prediction, masked and clipped to ±`overshoot_clip` (10). |
+| `ov_xi_sq`, `ov_xi_<k>_sq`, `ov_xi_<k>_x` | second moments and cross moments with the realized xi: Pearson correlation and RMSE of each surrogate against xi follow from interval means. |
+| `ov_d2`, `ov_d_real`, `ov_d_jvp` | components δ², δ(δ − δ⁺), δ·jvp(h, Δθ). `ov_d_real/ov_d2` is the δ²-weighted xi, a ratio of sums with no per-step division. |
+| `ov_kappa`, `ov_ks`, `ov_zz`, `ov_z_l1` | κ, k_s, ⟨z, z ⊘ D⟩, ‖z ⊘ D‖₁ (all steps). |
+| `ov_rate_xi_gt1`, `ov_rate_xi_neg`, `ov_rate_jvp_gt1`, `ov_rate_xi_clipped` | indicator rates on valid steps, from unclipped values: overshoot, \|δ\| grew, predicted overshoot, clip active. |
+| `ov_rate_kappa_neg`, `ov_rate_kappa_gt_ks` | κ < 0 (no step size along z ⊘ D reduces \|δ\|) and κ > k_s (all steps). |
+| `ov_rate_obgd_violated` | \|xi_jvp\| > xi_obgd: ObGD's assumption ‖∇f(s,a) − γc∇B[f](s′)‖∞ ≤ κ_obgd·max(\|δ\|,1) failed on that step. |
+
+`python -m usrl.analysis.overshoot <results>` prints mean, correlation with xi and RMSE
+per surrogate and the rates; `sweeps/overshoot_widths.yaml` (+ `_control`) is the planned
+measurement at widths 128/512/2048. Properties checked by the tests: for a linear value
+function xi_jvp equals xi to 1e-10 in float64 under every optimizer preset; for a
+LayerNorm MLP the gap is second order in the step. Limits: with a max backup the
+bootstrap action can change between θ and θ⁺, which no first-order quantity sees (xi_jvp
+is then off even for a linear q); the measurement concerns one transition, not other
+states; it is not defined under PopArt; it replays the critic's update, so a step costs
+about twice the critic's update plus three forward-mode passes.
+
+**Two GLOBAL stages that were refuted on toy problems and are unvalidated on deep nets.**
+They exist so that the claim can be re-tested, not as recommended methods
+(`implicit_q_lambda_state.yaml`, `implicit_q_lambda_jvp.yaml`):
+
+| Stage | Rule (β = lr·α is the applied step) |
+|---|---|
+| `implicit_state` (arm M) | β = lr/(1 + lr·max(k_s, κ)/η) |
+| `implicit_jvp` (arm P) | β = lr/(1 + lr·k_s·r̄/η), then r̄ ← b·r̄ + (1−b)·max(κ/k_s, 1), r̄₀ = 1 |
+
+κ reaches the stage through the operator's optional `lin` argument (`Term.lin`, built
+from `signals.TDFunctions`). What holds: β ≤ lr; arm M has β·max(k_s, κ) < η, so the
+first-order xi is below η when κ ≥ 0; arm P's β reads s and the history only. What does
+not hold: with a trace, the state-only floor k_s does not stabilise the update. On
+on-policy linear TD(0.8) both arms diverge at lr = 1 and lr = 100 on random MRPs where
+plain TD(λ) converges (`test_known_weakness_state_floor_diverges_on_traced_linear_td`).
+The floor that is stable there is ⟨z, z ⊘ D⟩ (`floor: trace`), which is published
+implicit TD(λ) (Tamar et al. 2014; Kim et al. 2025) and Intentional's quantity, and with
+it κ adds nothing measurable. The bound "the prediction at s moves by at most η·|δ̃|"
+also fails when ⟨w, g⟩ < 0. Momentum presets are excluded (the applied direction is then
+not z ⊘ D), as is PopArt.
