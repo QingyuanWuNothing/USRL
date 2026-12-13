@@ -104,11 +104,13 @@ def run(
     verbose: bool = True,
     variants: list[dict] | None = None,
     runtime_settings: list[str] | None = None,
+    device: str = "gpu",
 ):
     """Train and return the run directory.  ``variants`` is a list of
     ``{"run_name": ..., "overrides": [...]}``: configurations trained side by side in one
     compiled program (each on all ``seeds``), which may differ only in float
     hyperparameters of the agent.  The return value is then the list of their directories.
+    Set device="cpu" to train on the CPU.
     ``runtime_settings`` names float agent settings (``agent.lamda``) to pass to the compiled
     program as inputs: runs that differ only in them then share one compilation cache entry."""
     from .config import agent_variants, runtime_inputs, with_values
@@ -141,15 +143,22 @@ def run(
         raise ValueError("seeds must be nonempty and unique")
     if total_steps < 1 or log_interval < 1 or (checkpoint_interval is not None and checkpoint_interval < 1):
         raise ValueError("training and logging intervals must be positive")
+    if device not in ("gpu", "cpu"):
+        raise ValueError("device must be 'gpu' or 'cpu'")
     try:
-        gpu = jax.devices("gpu")[0]
+        gpu = jax.devices(device)[0]   # the training device (a CPU only when asked for)
     except (RuntimeError, IndexError) as exc:
-        raise RuntimeError("USRL training requires a JAX GPU backend. Allocate a GPU and install CUDA-enabled JAX.") from exc
+        if device == "cpu":
+            raise RuntimeError("No JAX CPU backend is visible; include cpu in JAX_PLATFORMS.") from exc
+        raise RuntimeError("USRL training requires a JAX GPU backend. Allocate a GPU and install CUDA-enabled JAX, "
+                           "or pass --device cpu for small runs.") from exc
     # Respect an explicit cache directory or a benchmark that disables caching.
     if not jax.config.jax_compilation_cache_dir:
         cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home()/".cache"))/"usrl"/"jax"
         jax.config.update("jax_compilation_cache_dir", str(cache))
-    with jax.default_device(gpu), jax.experimental.enable_x64(x64):
+    # The x64 context manager moved between JAX versions.
+    enable_x64 = jax.enable_x64 if hasattr(jax, "enable_x64") else jax.experimental.enable_x64
+    with jax.default_device(gpu), enable_x64(x64):
         if env_id.startswith("EnvPool/"):
             if suite != "atari":
                 raise ValueError("EnvPool/ IDs require the Atari suite")
@@ -217,7 +226,7 @@ def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps,
         "environment_backend": backend,
         "environment_backend_version": version(package),
         "device": gpu.device_kind,
-        "environment_device": "cpu" if isinstance(env, EnvPoolAtari) else "gpu",
+        "environment_device": "cpu" if isinstance(env, EnvPoolAtari) else gpu.platform,
         "scan_length": 250,
         "environment_options": env.pool.config if isinstance(env, EnvPoolAtari) else resolved["env"],
         "env_kwargs": resolved["env"],
@@ -415,6 +424,8 @@ def main(argv=None):
                    help='configurations to train together in one compiled program, as JSON or a JSON file: '
                         '[{"run_name": "lr1", "overrides": ["agent.lr=1.0"]}, ...]; they may differ only in '
                         'float agent settings, and each is written to its own run directory')
+    p.add_argument("--device", choices=["gpu", "cpu"], default="gpu",
+                   help="training device; cpu is meant for small-network tasks, smoke tests and debugging")
     p.add_argument("--runtime-settings", default=None, metavar="KEYS",
                    help="comma-separated float agent settings, e.g. agent.lamda,agent.optimizer_kwargs.lr, to pass "
                         "to the compiled program as inputs instead of constants, so that runs differing only in "
@@ -430,7 +441,8 @@ def main(argv=None):
         args.method, args.env, parse_seeds(args.seeds), args.suite,
         None if args.total_steps is None else int(args.total_steps), args.out, args.set,
         args.num_workers, args.log_interval, args.checkpoint_interval, args.run_name, args.resume, not args.quiet, variants,
-        [k for k in (args.runtime_settings or "").split(",") if k],
+        runtime_settings=[k for k in (args.runtime_settings or "").split(",") if k],
+        device=args.device,
     )
     print(f"[usrl] results written to {', '.join(map(str, out)) if isinstance(out, list) else out}")
 
