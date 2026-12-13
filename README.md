@@ -45,7 +45,7 @@ On headless machines `MUJOCO_GL=disable` is set automatically for DM Control.
 
 ## GPU training environments
 
-The training CLI and Slurm sweeps require a JAX GPU. With the GPU-native backends, each independent learner runs its environment, action selection, update and reset inside blocks of up to 250 steps. Episode records and diagnostics are transferred at log/checkpoint boundaries. Checkpoints include simulator state, RNGs and pending diagnostic sums. JAX uses a persistent compilation cache; set `JAX_COMPILATION_CACHE_DIR` to a writable location with sufficient quota, or `JAX_ENABLE_COMPILATION_CACHE=false` for cold timing.
+The training CLI and Slurm sweeps require a JAX GPU by default; `--device cpu` (sweep key `device: cpu`) trains on the CPU instead, which suits small-network tasks, smoke tests and debugging, where one learner is no faster on a GPU. CPU and GPU runs of the same seed are not expected to give the same trajectory, so use one device per experiment. With the GPU-native backends, each independent learner runs its environment, action selection, update and reset inside blocks of up to 250 steps. Episode records and diagnostics are transferred at log/checkpoint boundaries. Checkpoints include simulator state, RNGs and pending diagnostic sums. JAX uses a persistent compilation cache; set `JAX_COMPILATION_CACHE_DIR` to a writable location with sufficient quota, or `JAX_ENABLE_COMPILATION_CACHE=false` for cold timing.
 
 | Suite | Example training ID | Listed tasks |
 |---|---|---:|
@@ -111,6 +111,24 @@ configurations in the same order. Batch width can change numerical results and t
 trajectories. On CartPole with Stream Q and 32 seeds, the best of four closely spaced
 learning rates in separate runs ranked third in the batched sweep. EnvPool tasks run
 separately.
+
+### Reusing one compilation across configurations
+
+Hyperparameters are constants of the compiled program, so every configuration of a search
+compiles again even when the persistent cache is warm. `--runtime-settings` passes the named
+float agent settings to the program as inputs instead:
+
+```bash
+usrl-run --method stream_q_2026 --env CartPole-v1 --seeds 0-3 \
+    --set agent.optimizer_kwargs.lr=1e-3 --runtime-settings agent.optimizer_kwargs.lr,agent.lamda
+```
+
+Runs that differ only in the values of those settings then compile to the same program and
+reuse one cache entry. Unlike batching, each run keeps its own job and batch shape. In a
+sweep file, `runtime_hyperparameters: true` does this for the grid and search settings that
+can be inputs (the same ones that can be batched, and not a setting whose value is 0); the
+rest stay constants. It is off by default because it changes the compiled program: results
+can differ from the constant form by float rounding, so choose one form per experiment. Resuming requires the same set of runtime settings.
 
 ### Tracking progress
 
