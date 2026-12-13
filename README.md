@@ -45,7 +45,7 @@ On headless machines `MUJOCO_GL=disable` is set automatically for DM Control.
 
 ## GPU training environments
 
-The training CLI and Slurm sweeps require a JAX GPU. With the GPU-native backends, each independent learner runs its environment, action selection, update and reset inside blocks of up to 250 steps. Episode records and diagnostics are transferred at log/checkpoint boundaries. Checkpoints include simulator state, RNGs and pending diagnostic sums. JAX uses a persistent compilation cache; set `JAX_COMPILATION_CACHE_DIR` to a writable location with sufficient quota, or `JAX_ENABLE_COMPILATION_CACHE=false` for cold timing.
+The training CLI and Slurm sweeps require a JAX GPU by default; `--device cpu` (sweep key `device: cpu`) trains on the CPU instead, which suits small-network tasks, smoke tests and debugging, where one learner is no faster on a GPU. CPU and GPU runs of the same seed are not expected to give the same trajectory, so use one device per experiment. With the GPU-native backends, each independent learner runs its environment, action selection, update and reset inside blocks of up to 250 steps. Episode records and diagnostics are transferred at log/checkpoint boundaries. Checkpoints include simulator state, RNGs and pending diagnostic sums. JAX uses a persistent compilation cache; set `JAX_COMPILATION_CACHE_DIR` to a writable location with sufficient quota, or `JAX_ENABLE_COMPILATION_CACHE=false` for cold timing.
 
 | Suite | Example training ID | Listed tasks |
 |---|---|---:|

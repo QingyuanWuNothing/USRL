@@ -96,3 +96,28 @@ def test_runner_requires_gpu(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="requires a JAX GPU"):
         run("random", "CartPole-v1", [0], total_steps=1, out_dir=str(tmp_path))
     assert not list(tmp_path.iterdir())
+
+
+def test_cpu_device_trains_and_resumes_without_gpu(tmp_path):
+    from usrl.runner import run
+
+    def train(name, **kw):
+        return run("stream_q_2026", "CartPole-v1", [0, 1], total_steps=600, out_dir=str(tmp_path), run_name=name,
+                   log_interval=200, verbose=False, device="cpu", **kw)
+
+    whole = train("whole")
+    config = json.loads((whole / "config.json").read_text())
+    assert config["environment_device"] == "cpu"
+    assert json.loads((whole / "status.json").read_text())["finished"]
+    part = train("part", checkpoint_interval=400)
+    with (part / "episodes.csv").open("a") as f:
+        f.write("stray row\n")   # written after the last checkpoint, then lost
+    train("part", checkpoint_interval=400, resume=True)
+    for name in ("episodes.csv", "diagnostics.csv"):
+        assert (part / name).read_bytes() == (whole / name).read_bytes()
+
+
+def test_unknown_device_is_refused(tmp_path):
+    from usrl.runner import run
+    with pytest.raises(ValueError, match="device must be"):
+        run("random", "CartPole-v1", [0], total_steps=1, out_dir=str(tmp_path), device="tpu")
