@@ -25,6 +25,7 @@ import jax
 import jax.numpy as jnp
 
 from .. import nets
+from ..config import num
 from ..core import signals as S
 from ..core.agent import Agent, Signal, Term, linear_schedule, register_agent, tree_select
 
@@ -44,9 +45,9 @@ class StreamQ(Agent):
             raise ValueError(f"unknown backup {self.backup!r} or trace_cut {self.trace_cut!r}")
         self.carry_action_across_reset = bool(cfg.get("carry_action", False))
         self.add("q", self.make_net(self.q_heads()), self.make_op("q"))
-        self.eps_start = float(cfg.get("epsilon_start", 1.0))
-        self.eps_end = float(cfg.get("epsilon_end", 0.01))
-        self.eps_duration = float(cfg.get("exploration_fraction", 0.2)) * float(cfg["total_steps"])
+        self.eps_start = num(cfg.get("epsilon_start", 1.0))
+        self.eps_end = num(cfg.get("epsilon_end", 0.01))
+        self.eps_duration = num(cfg.get("exploration_fraction", 0.2)) * num(cfg["total_steps"])
 
     def q_heads(self):
         return [self.spec.n_actions]
@@ -131,7 +132,7 @@ class StreamC51(StreamQ):
 
     def __init__(self, cfg, spec):
         self.n_atoms = int(cfg.get("n_atoms", 200))
-        self.v_min, self.v_max = float(cfg.get("v_min", -10.0)), float(cfg.get("v_max", 10.0))
+        self.v_min, self.v_max = num(cfg.get("v_min", -10.0)), num(cfg.get("v_max", 10.0))
         super().__init__(cfg, spec)
         self.atoms = jnp.linspace(self.v_min, self.v_max, self.n_atoms, dtype=self.dtype)
 

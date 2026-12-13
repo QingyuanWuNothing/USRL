@@ -105,6 +105,57 @@ def apply_overrides(cfg: dict, overrides: list[str]) -> dict:
     return cfg
 
 
+def num(x):
+    """A numeric setting as a float, or unchanged when it is a traced per-lane value
+    (see ``split_variants``)."""
+    return x if hasattr(x, "aval") else float(x)
+
+
+def _leaves(cfg: dict, prefix=()) -> dict:
+    out = {}
+    for k, v in cfg.items():
+        if isinstance(v, dict):
+            out.update(_leaves(v, prefix + (k,)))
+        else:
+            out[prefix + (k,)] = v
+    return out
+
+
+def split_variants(cfgs: list[dict]) -> tuple[list[tuple], list[list[float]]]:
+    """Find what differs between configurations that are to share one compiled program.
+
+    Returns (paths, table): ``paths`` are the nested keys whose values differ and
+    ``table[i]`` holds configuration i's values for them.  Only float settings may
+    differ: they become per-lane inputs of the program.  Anything else (network sizes,
+    names, switches, integers) changes the program itself and raises ``ValueError``."""
+    flat = [_leaves(c) for c in cfgs]
+    if any(f.keys() != flat[0].keys() for f in flat):
+        raise ValueError("variants must set the same configuration keys")
+    paths = [k for k in flat[0] if any(f[k] != flat[0][k] for f in flat)]
+    for k in paths:
+        values = [f[k] for f in flat]
+        numeric = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values)
+        if not numeric or not any(isinstance(v, float) for v in values):
+            raise ValueError(f"{'.'.join(k)} = {values} cannot vary inside one job: only float settings can; "
+                             "run these configurations as separate jobs")
+        if len({(v > 0) - (v < 0) for v in values}) > 1:   # 0 commonly switches a feature off
+            raise ValueError(f"{'.'.join(k)} = {values} cannot vary inside one job: the values differ in sign "
+                             "or in being zero, which can switch a feature on or off; run them as separate jobs")
+    return paths, [[float(f[k]) for k in paths] for f in flat]
+
+
+def with_values(cfg: dict, paths: list[tuple], values) -> dict:
+    """``cfg`` with ``values[i]`` at ``paths[i]`` (nested dicts along the way are copied)."""
+    out = dict(cfg)
+    for path, value in zip(paths, values):
+        node = out
+        for part in path[:-1]:
+            node[part] = dict(node[part])
+            node = node[part]
+        node[path[-1]] = value
+    return out
+
+
 def parse_seeds(spec: str) -> list[int]:
     """'0-29' -> [0..29]; '0,3,5' -> [0,3,5]; '7' -> [7]."""
     seeds: list[int] = []

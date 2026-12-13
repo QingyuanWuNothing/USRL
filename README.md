@@ -83,6 +83,26 @@ usrl-analyze results --out report --compare stream_q_2026 stream_sarsa_2026
 (IQM / median / mean / optimality gap with 95% CIs), `coverage.csv`, learning
 curves and an aggregate plot.
 
+### Several configurations in one job
+
+Configurations that differ only in float hyperparameters of the agent (learning rate,
+`lamda`, `gamma`, exploration rates, ...) can train side by side in one compiled program,
+each on all seeds, instead of compiling and launching one job per configuration:
+
+```bash
+usrl-run --method stream_q_2026 --env CartPole-v1 --seeds 0-3 --variants \
+    '[{"run_name": "lr3e-4", "overrides": ["agent.optimizer_kwargs.lr=3e-4"]},
+      {"run_name": "lr1e-3", "overrides": ["agent.optimizer_kwargs.lr=1e-3"]}]'
+```
+
+Each configuration is written to its own run directory, exactly as if it had run alone,
+so `usrl-analyze` and `usrl-status` need no changes. In a sweep file, `configs_per_job: N`
+merges up to N grid/search configurations per job in this way; configurations that cannot
+share a program (different network sizes, integer or switch settings, a value of 0 against
+a nonzero one) are placed in separate jobs automatically. Results match separate runs up
+to float rounding, because a setting that was a compile-time constant is now a runtime
+input. EnvPool tasks are not batched.
+
 ### Tracking progress
 
 ```bash

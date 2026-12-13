@@ -18,6 +18,8 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+from ..config import num
+
 BACKUPS: dict = {}
 
 
@@ -56,7 +58,8 @@ def backup_expected(q2, a2, eps):
 
 
 def center_enabled(agent) -> bool:
-    return float(agent.cfg.get("reward_center_eta", 0.0)) != 0.0
+    eta = agent.cfg.get("reward_center_eta", 0.0)
+    return hasattr(eta, "aval") or float(eta) != 0.0   # a per-lane value keeps centering on
 
 
 def center_offset(agent, state, cont):
@@ -68,9 +71,9 @@ def center_offset(agent, state, cont):
 def update_center(agent, state, delta, step_size, reset):
     if not center_enabled(agent):
         return state
-    eta = float(agent.cfg["reward_center_eta"])
+    eta = num(agent.cfg["reward_center_eta"])
     if agent.cfg.get("bias_trace", False):
-        gl = agent.gamma * float(agent.cfg.get("lamda", 0.8))
+        gl = agent.gamma * num(agent.cfg.get("lamda", 0.8))
         zb = gl * state["center_z"] + 1.0
         b = state["center_b"] + eta * step_size * delta * zb
         zb = jnp.where(reset, 0.0, zb)
@@ -89,11 +92,12 @@ def update_center(agent, state, delta, step_size, reset):
 
 
 def popart_enabled(agent) -> bool:
-    return float(agent.cfg.get("popart_beta", 0.0)) > 0.0
+    beta = agent.cfg.get("popart_beta", 0.0)
+    return hasattr(beta, "aval") or float(beta) > 0.0
 
 
 def popart_sigma(agent, mu, nu):
-    return jnp.sqrt(jnp.maximum(nu - jnp.square(mu), float(agent.cfg.get("popart_eps", 1e-4))))
+    return jnp.sqrt(jnp.maximum(nu - jnp.square(mu), num(agent.cfg.get("popart_eps", 1e-4))))
 
 
 def unnormalize(agent, state, n):
@@ -103,7 +107,7 @@ def unnormalize(agent, state, n):
 def popart_step(agent, state, params, opt_state, y_raw):
     """Update the statistics with ``y_raw`` and rescale the output head (and its trace).
     Returns (params, opt_state, state, normalized target)."""
-    beta = float(agent.cfg["popart_beta"])
+    beta = num(agent.cfg["popart_beta"])
     mu, nu = state["popart_mu"], state["popart_nu"]
     s_old = popart_sigma(agent, mu, nu)
     mu2 = (1.0 - beta) * mu + beta * y_raw

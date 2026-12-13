@@ -7,6 +7,9 @@ A sweep file::
     envs: configs/suites/minatar5.yaml      # a suite file, or an explicit list
     seeds: 0-29
     seeds_per_job: 10                        # seeds vmapped inside one job
+    configs_per_job: 1                       # grid/search configurations trained together in
+                                             # one job and one compiled program (those that
+                                             # differ only in float agent settings)
     total_steps: null                        # null = preset default
     overrides: []                            # --set overrides for every job
     grid:                                    # optional: cartesian product of overrides
@@ -182,12 +185,51 @@ def is_finished(sweep: dict, job: dict) -> bool:
         return False
 
 
+def batch(sweep: dict, jobs: list[dict]) -> list[dict]:
+    """Merge up to ``configs_per_job`` runs that share method, environment and seeds, and
+    differ only in settings that can vary inside one compiled program, into one job with
+    ``variants``.  Runs are merged in order, so the result is stable across resubmissions."""
+    per = int(sweep.get("configs_per_job", 1))
+    if per <= 1:
+        return jobs
+    from .config import split_variants
+    from .runner import resolve_run
+
+    def fits(members, resolved):
+        try:
+            paths, _ = split_variants([r for _, r in members] + [resolved])
+        except ValueError:
+            return False
+        return all(p[0] == "agent" for p in paths)
+
+    open_, out = {}, []   # (method, env, seeds) -> job being filled
+    for job in jobs:
+        key = (job["method"], job["env"], tuple(job["seeds"]))
+        resolved = None if job["env"].startswith("EnvPool/") else resolve_run(job["method"], job["env"], None, job["overrides"])[3]
+        target = open_.get(key)
+        if resolved is None or target is None or len(target["_members"]) >= per or not fits(target["_members"], resolved):
+            target = dict(job, _members=[])
+            out.append(target)
+            if resolved is not None:
+                open_[key] = target
+        target["_members"].append((job, resolved))
+    for job in out:
+        members = [m for m, _ in job.pop("_members")]
+        if len(members) > 1:
+            job["variants"] = [{"run_name": m["run_name"], "overrides": m["overrides"]} for m in members]
+            job["overrides"] = []
+            job["run_name"] = f"{members[0]['run_name']} (+{len(members) - 1} more)"
+    return out
+
+
 def job_command(sweep: dict, job: dict) -> str:
     seeds = ",".join(str(s) for s in job["seeds"])
     cmd = [
         sys.executable if sweep.get("_local") else "python", "-m", "usrl.runner",
         "--method", job["method"], "--env", job["env"], "--seeds", seeds,
-        "--out", str(sweep.get("out", "results")), "--run-name", job["run_name"], "--quiet", "--resume",
+        "--out", str(sweep.get("out", "results")),
+        *(["--variants", json.dumps(job["variants"])] if job.get("variants") else ["--run-name", job["run_name"]]),
+        "--quiet", "--resume",
         "--num-workers", str(int(sweep.get("num_workers", 0))),
     ]
     if sweep.get("total_steps"):
@@ -283,7 +325,10 @@ def main(argv=None):
     sweep.setdefault("name", Path(args.sweep).stem)
     jobs = expand(sweep)
     todo = jobs if args.include_finished else [j for j in jobs if not is_finished(sweep, j)]
-    print(f"[sweep] {sweep['name']}: {len(jobs)} jobs, {len(jobs) - len(todo)} already finished, {len(todo)} to run")
+    runs = len(todo)
+    todo = batch(sweep, todo)
+    print(f"[sweep] {sweep['name']}: {len(jobs)} runs, {len(jobs) - runs} already finished, {runs} to run"
+          + (f" in {len(todo)} jobs" if len(todo) != runs else ""))
     if args.dry_run or not todo:
         for j in todo[:20]:
             print("  ", job_command(sweep, j))

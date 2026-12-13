@@ -21,6 +21,7 @@ import jax
 import jax.numpy as jnp
 
 from .. import nets
+from ..config import num
 from ..core import signals as S
 from ..core.agent import Agent, Signal, Term, register_agent
 
@@ -43,9 +44,9 @@ class StreamAC(Agent):
     def __init__(self, cfg, spec):
         super().__init__(cfg, spec)
         self.discrete = spec.action_kind == "discrete"
-        self.entropy_coeff = float(cfg.get("entropy_coeff", 0.01))
+        self.entropy_coeff = num(cfg.get("entropy_coeff", 0.01))
         self.entropy_mode = cfg.get("entropy", "trace")
-        self.entropy_beta = float(cfg.get("entropy_beta", 0.9))
+        self.entropy_beta = num(cfg.get("entropy_beta", 0.9))
         if self.entropy_mode not in ("trace", "ema"):
             raise ValueError(f"unknown entropy mode {self.entropy_mode!r}")
         heads = [spec.n_actions] if self.discrete else [spec.action_dim, spec.action_dim]
