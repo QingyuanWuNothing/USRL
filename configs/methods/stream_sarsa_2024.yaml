@@ -1,0 +1,38 @@
+# Stream SARSA(lambda), 2024 recipe (arXiv 2410.14606v1/v2).
+agent: stream_q
+source: "mohmdelsayed/streaming-drl@2024: stream_sarsa.py, stream_sarsa_minatar.py, stream_sarsa_atari.py"
+common:
+  backup: sampled         # SARSA: a' is chosen first and used in the target
+  trace_cut: none
+  carry_action: true      # 2024 script keeps a' across the episode reset
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: obgd
+  optimizer_kwargs: {lr: 1.0, glob: {kappa: 2.0}}
+  init: sparse_2024
+  sparsity: 0.9
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  exploration_fraction: 0.05
+  reward_scaling: "2024"
+  bootstrap_on_truncation: false
+suites:
+  classic:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true}
+    env: {max_episode_steps: 10000}
+    total_steps: 500000
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 10000000
+  atari:
+    agent: {arch: atari_cnn, hidden: [256], obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 10000000
+  bsuite:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true}
+    total_steps: 500000

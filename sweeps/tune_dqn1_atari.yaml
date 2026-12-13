@@ -1,0 +1,23 @@
+# Step 1 of the stream-x v3 baseline protocol (App. E.1) for DQN1: 30 configurations
+# (2 defaults + 28 random) x 3 runs x 3.125M agent steps (12.5M frames) on 58 games.
+name: tune_dqn1_atari
+methods: [dqn1]
+envs: configs/suites/envpool_atari58.yaml
+seeds: 0-2
+seeds_per_job: 1
+total_steps: 3125000
+# keep the epsilon schedule of the full 50M-step run: 1 -> 0.01 over 2.5M steps
+overrides: ["agent.exploration_fraction=0.8"]
+search:
+  n: 30
+  seed: 0
+  defaults: [{agent.adam_b1: 0.0}, {agent.adam_b1: 0.9}]
+  space:
+    agent.lr: {logu: [1.0e-7, 1.0e-3]}
+    agent.adam_b1: {u: [0.7, 0.99]}
+    agent.adam_b2: {u: [0.9, 0.9999]}
+    agent.adam_eps: {logu: [1.0e-10, 1.0e-6]}
+    agent.target_update_interval: {choice: [500, 2000]}
+checkpoint_interval: 500000
+out: results_tuning
+slurm: {time: "24:00:00", cpus_per_task: 1, mem: 4G, setup: ["source .venv/bin/activate"]}

@@ -1,0 +1,10 @@
+# JAXtari GPU remakes of 39 benchmark games, 50M agent steps per seed.
+name: gpu_2026_jaxtari39
+methods: [stream_q_2026, stream_sarsa_2026, stream_ac_2026]
+envs: configs/suites/gpu_atari.yaml
+seeds: 0-29
+seeds_per_job: 1
+num_workers: 0
+checkpoint_interval: 1000000
+out: results
+slurm: {time: "3-00:00:00", cpus_per_task: 1, mem: 4G, setup: ["source .venv/bin/activate"]}

@@ -1,0 +1,27 @@
+suite: dmc
+envs:
+- Playground/AcrobotSwingup
+- Playground/AcrobotSwingupSparse
+- Playground/BallInCup
+- Playground/CartpoleBalance
+- Playground/CartpoleBalanceSparse
+- Playground/CartpoleSwingup
+- Playground/CartpoleSwingupSparse
+- Playground/CheetahRun
+- Playground/FingerSpin
+- Playground/FingerTurnEasy
+- Playground/FingerTurnHard
+- Playground/FishSwim
+- Playground/HopperHop
+- Playground/HopperStand
+- Playground/HumanoidRun
+- Playground/HumanoidStand
+- Playground/HumanoidWalk
+- Playground/PendulumSwingup
+- Playground/PointMass
+- Playground/ReacherEasy
+- Playground/ReacherHard
+- Playground/SwimmerSwimmer6
+- Playground/WalkerRun
+- Playground/WalkerStand
+- Playground/WalkerWalk

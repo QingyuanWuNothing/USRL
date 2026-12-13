@@ -1,0 +1,18 @@
+# Step 1 of the stream-x v3 baseline protocol (App. E.1) for one-step Q-learning:
+# the default (step size 3e-4) + 29 random step sizes x 3 runs x 3.125M agent steps.
+name: tune_q_learning_atari
+methods: [q_learning]
+envs: configs/suites/envpool_atari58.yaml
+seeds: 0-2
+seeds_per_job: 1
+total_steps: 3125000
+overrides: ["agent.exploration_fraction=0.8"]
+search:
+  n: 30
+  seed: 0
+  defaults: [{}]
+  space:
+    agent.optimizer_kwargs.lr: {logu: [1.0e-7, 1.0e-3]}
+checkpoint_interval: 500000
+out: results_tuning
+slurm: {time: "24:00:00", cpus_per_task: 1, mem: 4G, setup: ["source .venv/bin/activate"]}

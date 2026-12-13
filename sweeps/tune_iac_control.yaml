@@ -1,0 +1,19 @@
+# Step 1 of the stream-x v3 baseline protocol (App. E.1) for IAC: the default
+# (step sizes 1e-4, lambda 0) + 29 random configurations x 3 runs x 2M steps.
+name: tune_iac_control
+methods: [iac]
+envs: [configs/suites/gpu_mujoco.yaml, configs/suites/gpu_dmc.yaml]
+seeds: 0-2
+seeds_per_job: 3
+total_steps: 2000000
+search:
+  n: 30
+  seed: 0
+  defaults: [{}]
+  space:
+    agent.pi_optimizer_kwargs.lr: {logu: [1.0e-7, 1.0e-3]}
+    agent.v_optimizer_kwargs.lr: {logu: [1.0e-7, 1.0e-3]}
+    agent.lamda: {choice: [0.5, 0.8, 0.9, 0.95, 0.99]}
+checkpoint_interval: 500000
+out: results_tuning
+slurm: {time: "12:00:00", cpus_per_task: 1, mem: 2G, setup: ["source .venv/bin/activate"]}

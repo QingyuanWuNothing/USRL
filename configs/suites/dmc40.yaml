@@ -1,0 +1,43 @@
+# 40 DM Control tasks of stream-x v3 (Table 2).
+suite: dmc
+envs:
+  - dmc:acrobot-swingup
+  - dmc:acrobot-swingup_sparse
+  - dmc:ball_in_cup-catch
+  - dmc:cartpole-balance
+  - dmc:cartpole-balance_sparse
+  - dmc:cartpole-swingup
+  - dmc:cartpole-swingup_sparse
+  - dmc:cartpole-three_poles
+  - dmc:cartpole-two_poles
+  - dmc:cheetah-run
+  - dmc:dog-fetch
+  - dmc:dog-run
+  - dmc:dog-stand
+  - dmc:dog-trot
+  - dmc:dog-walk
+  - dmc:finger-spin
+  - dmc:finger-turn_easy
+  - dmc:finger-turn_hard
+  - dmc:fish-swim
+  - dmc:fish-upright
+  - dmc:hopper-hop
+  - dmc:hopper-stand
+  - dmc:humanoid-run
+  - dmc:humanoid-stand
+  - dmc:humanoid-walk
+  - dmc:manipulator-bring_ball
+  - dmc:manipulator-bring_peg
+  - dmc:pendulum-swingup
+  - dmc:point_mass-easy
+  - dmc:point_mass-hard
+  - dmc:quadruped-fetch
+  - dmc:quadruped-run
+  - dmc:quadruped-walk
+  - dmc:reacher-easy
+  - dmc:reacher-hard
+  - dmc:swimmer-swimmer15
+  - dmc:swimmer-swimmer6
+  - dmc:walker-run
+  - dmc:walker-stand
+  - dmc:walker-walk

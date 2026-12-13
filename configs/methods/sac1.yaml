@@ -1,0 +1,28 @@
+# SAC1 (stream-x v3 App. E.4): CleanRL SAC with replay capacity 1, batch size 1,
+# learning_starts 1, actor and target updates every step.  Two 256x256 ReLU
+# critics with Polyak targets, tanh-squashed Gaussian actor (log-std in [-5, 2])
+# rescaled to the env bounds, automatic entropy tuning (target -action_dim),
+# actor lr = 0.3 * q_lr, no observation or reward normalization.
+# Paper default configuration (adam_b1 0.9; the other default uses 0.0).
+agent: sac
+source: "arXiv 2410.14606v3 App. E.1/E.4; CleanRL sac_continuous_action.py with buffer/batch 1"
+common:
+  gamma: 0.99
+  hidden: [256, 256]
+  buffer_size: 1
+  batch_size: 1
+  learning_starts: 1
+  q_lr: 1.0e-3
+  policy_frequency: 1
+  target_network_frequency: 1
+  tau: 0.005
+  autotune: true
+  adam_b1: 0.9
+  adam_b2: 0.999
+  adam_eps: 1.0e-8
+  bootstrap_on_truncation: true
+suites:
+  mujoco: {total_steps: 5000000}
+  dmc: {total_steps: 5000000}
+  kinetix:
+    total_steps: 500000

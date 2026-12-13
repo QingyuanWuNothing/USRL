@@ -1,0 +1,27 @@
+# SDAC, Streaming Deterministic Actor-Critic (De Monte, Cederle, Susto, arXiv 2603.08588,
+# Alg. 6): streaming TD3 -- single Q critic with ObGD + eligibility traces (lr 1,
+# lambda 0.8, kappa 2), no target networks, no policy delay; deterministic tanh actor
+# trained every step with Adam (lr 3e-4) on -Q(s, pi(s)); Gaussian noise std 0.2 on both
+# behaviour and target actions (clipped to [-1, 1]).  Stream-X 2024 normalization,
+# 128-128 LN nets, sparse 0.9 (inferred).  No official code.
+agent: s2ac
+source: "arXiv 2603.08588 Alg. 6, Tables 2-3"
+common:
+  variant: sdac
+  gamma: 0.99
+  lamda: 0.8
+  q_optimizer: obgd
+  q_optimizer_kwargs: {lr: 1.0, glob: {kappa: 2.0}}
+  pi_optimizer: adam
+  pi_optimizer_kwargs: {lr: 3.0e-4, momentum: 0.9, outer: {beta: 0.999, eps: 1.0e-8}}
+  noise_std: 0.2
+  hidden: [128, 128]
+  init: sparse_2024
+  sparsity: 0.9
+  reward_scaling: "2024"
+  bootstrap_on_truncation: true
+suites:
+  mujoco: {total_steps: 20000000}
+  dmc: {total_steps: 20000000}
+  kinetix:
+    total_steps: 500000

@@ -1,0 +1,42 @@
+# AVG, Action Value Gradient (Vasan et al., NeurIPS 2024, arXiv 2411.15370): replay-free,
+# target-free one-sample SAC-like actor-critic.  Single Q, Adam with betas (beta1, 0.999),
+# penultimate normalization, TD error scaled by sigma_delta, gymnasium observation
+# normalization, no reward scaling, orthogonal init, 256-256 LeakyReLU nets.
+# Hyperparameters are per environment (paper Table 6; actor_lr, critic_lr, beta1,
+# entropy_coeff eta, gamma); suite defaults are the code defaults (Ant/HalfCheetah/
+# Humanoid row) for MuJoCo and the dog row for DMC tasks without a row (inferred).
+agent: avg
+source: "gauthamvasan/avg: avg.py, avg_ablation.py, td_error_scaler.py; paper Table 6"
+common:
+  gamma: 0.99
+  hidden: [256, 256]
+  optimizer: adam
+  optimizer_kwargs: {momentum: 0.0, outer: {beta: 0.999, eps: 1.0e-8}}
+  pi_optimizer_kwargs: {lr: 6.3e-3}
+  q_optimizer_kwargs: {lr: 8.7e-3}
+  init: orthogonal
+  layer_norm: false
+  entropy_coeff: 0.07
+  pnorm: true
+  scaled_td: true
+  obs_norm_mode: gym
+  reward_scaling: null
+  bootstrap_on_truncation: true
+suites:
+  mujoco:
+    env: {clip_action: true}
+    total_steps: 10000000
+    envs:
+      Hopper-v4: {agent: {pi_optimizer_kwargs: {lr: 1.1e-5}, q_optimizer_kwargs: {lr: 7.7e-5}, entropy_coeff: 0.3}}
+      Walker2d-v4: {agent: {pi_optimizer_kwargs: {lr: 1.1e-5}, q_optimizer_kwargs: {lr: 7.7e-5}, entropy_coeff: 0.3}}
+  dmc:
+    env: {clip_action: true}
+    agent: {pi_optimizer_kwargs: {lr: 6.0e-6}, q_optimizer_kwargs: {lr: 8.0e-5}, entropy_coeff: 0.009, gamma: 0.95}
+    total_steps: 10000000
+    envs:
+      dmc:finger-spin: {agent: {pi_optimizer_kwargs: {lr: 3.8e-4}, q_optimizer_kwargs: {lr: 8.7e-5}, optimizer_kwargs: {momentum: 0.9}, entropy_coeff: 0.006, gamma: 0.95}}
+      dmc:dog-run: {agent: {pi_optimizer_kwargs: {lr: 1.8e-5}, q_optimizer_kwargs: {lr: 4.8e-5}, entropy_coeff: 0.007, gamma: 0.97}}
+      dmc:reacher-hard: {agent: {pi_optimizer_kwargs: {lr: 3.0e-6}, q_optimizer_kwargs: {lr: 4.9e-3}, entropy_coeff: 0.05, gamma: 0.97}}
+  kinetix:
+    env: {clip_action: true}
+    total_steps: 500000

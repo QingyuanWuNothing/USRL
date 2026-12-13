@@ -1,0 +1,44 @@
+# Differential Stream Q(lambda) (De Asis, Elsayed, He, arXiv 2605.04368, RLC 2026):
+# Stream Q(lambda) 2024 (ObGD lr 1, kappa 2) with reward centering extended to episodic
+# problems -- a learned scalar bias b, terminal uncentered value 0 (bias-unit form);
+# b <- b + eta * alpha_eff * delta.  eta is swept per env in the paper over
+# {1e-2, ..., 1e3} (best values not reported); default 1.0.  epsilon 1 -> 0.01 over 20%.
+# No official code.
+agent: stream_q
+source: "arXiv 2605.04368 Alg. 1, App. B; base mohmdelsayed/streaming-drl@2024"
+common:
+  act_first: false        # a' chosen after the update (2024 order)
+  trace_cut: after
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: obgd
+  optimizer_kwargs: {lr: 1.0, glob: {kappa: 2.0}}
+  reward_center_eta: 1.0
+  bias_trace: false
+  init: sparse_2024
+  sparsity: 0.9
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  exploration_fraction: 0.2
+  reward_scaling: "2024"
+  bootstrap_on_truncation: false
+suites:
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  classic:   # not in the paper
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true}
+    env: {max_episode_steps: 10000}
+    total_steps: 500000
+  atari:   # not in the paper: generic settings, untuned
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 50000000
+  bsuite:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true}
+    total_steps: 500000

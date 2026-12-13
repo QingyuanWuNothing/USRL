@@ -1,0 +1,50 @@
+# PPO1 (stream-x v3 App. E.4): CleanRL PPO with one environment, a rollout of
+# one transition, one minibatch and one epoch; separate 64x64 tanh actor and
+# critic with orthogonal init and a state-independent log-std; gymnasium
+# NormalizeObservation / NormalizeReward with clipping to [-10, 10]; lr
+# annealed linearly; no advantage normalization; value clipping on; entropy
+# coefficient 0; value coefficient 0.5; gradient-norm limit 0.5.
+# Paper default configuration (adam_b1 0.9; the other default uses 0.0).
+agent: ppo
+source: "arXiv 2410.14606v3 App. E.1/E.4; CleanRL ppo_continuous_action.py with num_steps 1"
+common:
+  gamma: 0.99
+  hidden: [64, 64]
+  activation: tanh
+  lr: 3.0e-4
+  anneal_lr: true
+  clip_coef: 0.2
+  clip_vloss: true
+  ent_coef: 0.0
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  gae_lambda: 0.95
+  adam_b1: 0.9
+  adam_b2: 0.999
+  adam_eps: 1.0e-5
+  normalize_obs: true
+  obs_norm_mode: gym
+  obs_clip: 10.0
+  reward_scaling: gym
+  reward_clip: 10.0
+  bootstrap_on_truncation: false
+suites:
+  # discrete control follows CleanRL ppo.py: no observation/reward normalization
+  classic:
+    agent: {normalize_obs: false, obs_clip: null, reward_scaling: null, reward_clip: null}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  mujoco: {env: {clip_action: true}, total_steps: 5000000}
+  dmc: {env: {clip_action: true}, total_steps: 5000000}
+  bsuite:
+    agent: {normalize_obs: false, obs_clip: null, reward_scaling: null, reward_clip: null}
+    total_steps: 500000
+  craftax:
+    agent: {normalize_obs: false, obs_clip: null, reward_scaling: null, reward_clip: null}
+    total_steps: 500000
+  navix:
+    agent: {normalize_obs: false, obs_clip: null, reward_scaling: null, reward_clip: null}
+    total_steps: 500000
+  kinetix:
+    env: {clip_action: true}
+    total_steps: 500000

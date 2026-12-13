@@ -1,0 +1,34 @@
+# S2AC, Streaming Soft Actor-Critic (De Monte, Cederle, Susto, arXiv 2603.08588, Alg. 5):
+# single Q critic trained with ObGD + eligibility traces (lr 1, lambda 0.8, kappa 2), no
+# target network; tanh-Gaussian actor trained with Adam (lr 3e-4) on a one-sample SAC
+# loss without traces; entropy coefficient alpha = alpha0 / sigma_r (sigma_r: std of the
+# reward scaler's trace).  Stream-X 2024 normalization, 128-128 LN nets, sparse 0.9
+# (inferred), bootstraps on truncation.  alpha0 per task from Table 4 (0.002 for DMC
+# tasks without a value, inferred).  No official code.
+agent: s2ac
+source: "arXiv 2603.08588 Alg. 5, Tables 2-4"
+common:
+  variant: s2ac
+  gamma: 0.99
+  lamda: 0.8
+  q_optimizer: obgd
+  q_optimizer_kwargs: {lr: 1.0, glob: {kappa: 2.0}}
+  pi_optimizer: adam
+  pi_optimizer_kwargs: {lr: 3.0e-4, momentum: 0.9, outer: {beta: 0.999, eps: 1.0e-8}}
+  alpha0: 0.2
+  hidden: [128, 128]
+  init: sparse_2024
+  sparsity: 0.9
+  reward_scaling: "2024"
+  bootstrap_on_truncation: true
+suites:
+  mujoco:
+    total_steps: 20000000
+  dmc:
+    agent: {alpha0: 0.002}
+    total_steps: 20000000
+    envs:
+      dmc:cartpole-swingup: {agent: {alpha0: 0.01}}
+      dmc:finger-spin: {agent: {alpha0: 0.012}}
+  kinetix:
+    total_steps: 500000

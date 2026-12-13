@@ -1,0 +1,45 @@
+# IAC (stream-x v3 App. E.4): AC(lambda), the streaming base of Stream-AC with
+# none of the Stream-X ingredients -- traces applied by plain SGD, no
+# StreamingOptimizer, no LayerNorm, no sparse init, no observation or reward
+# normalization; same 128x128 networks.  The paper's default configuration is
+# lambda = 0 with actor and critic step sizes 1e-4; the reported numbers are the
+# best of 30 configurations per task (step sizes LogU[1e-7, 1e-3],
+# lambda in {0.5, 0.8, 0.9, 0.95, 0.99}).
+agent: stream_ac
+source: "arXiv 2410.14606v3 App. E.1/E.4"
+common:
+  gamma: 0.99
+  lamda: 0.0
+  entropy_coeff: 0.01
+  optimizer: sgd
+  pi_optimizer_kwargs: {lr: 1.0e-4}
+  v_optimizer_kwargs: {lr: 1.0e-4}
+  init: dense
+  layer_norm: false
+  activation: leaky_relu
+  normalize_obs: false
+  reward_scaling: null
+  bootstrap_on_truncation: true
+suites:
+  classic: {agent: {arch: mlp, hidden: [128, 128], entropy_coeff: 0.2}, env: {max_episode_steps: 1000}, total_steps: 500000}
+  mujoco: {agent: {arch: mlp, hidden: [128, 128]}, env: {clip_action: true}, total_steps: 5000000}
+  dmc: {agent: {arch: mlp, hidden: [128, 128]}, env: {clip_action: true}, total_steps: 5000000}
+  minatar:   # not in the paper: generic settings, untuned
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  atari:   # not in the paper: generic settings, untuned
+    agent: {arch: atari_cnn, hidden: [256]}
+    total_steps: 50000000
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128], entropy_coeff: 0.2}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128], entropy_coeff: 0.2}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128], entropy_coeff: 0.2}
+    total_steps: 500000
+  kinetix:
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {clip_action: true}
+    total_steps: 500000

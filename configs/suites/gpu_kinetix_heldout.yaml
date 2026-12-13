@@ -1,0 +1,3 @@
+suite: kinetix
+envs:
+- Kinetix/s/h1_thrust_over_ball

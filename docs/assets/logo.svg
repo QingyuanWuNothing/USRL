@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 430 80" role="img" aria-label="USRL: Unified Streaming Reinforcement Learning">
+  <style>.ink{fill:#1c2430}.sub{fill:#5b6677}</style>
+  <g fill="none" stroke-width="7" stroke-linecap="round">
+    <path d="M8 16 C34 16 34 40 60 40" stroke="#3b6fe0"/>
+    <path d="M8 64 C34 64 34 40 60 40" stroke="#7a5fd0"/>
+    <path d="M8 40 H60" stroke="#e0722f"/>
+  </g>
+  <g class="ink"><circle cx="76" cy="40" r="5"/><circle cx="94" cy="40" r="5"/><circle cx="112" cy="40" r="5"/></g>
+  <text x="138" y="46" class="ink" font-family="'IBM Plex Sans','Helvetica Neue',Arial,sans-serif" font-size="42" font-weight="700" letter-spacing="3">USRL</text>
+  <text x="140" y="68" class="sub" font-family="'IBM Plex Sans','Helvetica Neue',Arial,sans-serif" font-size="13.5" letter-spacing=".4">Unified Streaming Reinforcement Learning</text>
+</svg>

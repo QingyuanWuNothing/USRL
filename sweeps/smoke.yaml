@@ -1,0 +1,9 @@
+# Quick end-to-end check of the pipeline (minutes on a laptop).
+name: smoke
+methods: [stream_q_2026, stream_ac_2026]
+envs: configs/suites/gpu_classic.yaml
+seeds: 0-3
+seeds_per_job: 4
+total_steps: 20000
+out: results
+slurm: {time: "00:30:00", cpus_per_task: 2, mem: 4G, setup: ["source .venv/bin/activate"]}

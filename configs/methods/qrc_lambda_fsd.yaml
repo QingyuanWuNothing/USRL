@@ -1,0 +1,47 @@
+# Watkins QRC(lambda)-FSD (Elelimy & White, arXiv 2611.29178, Alg. 6): Q(lambda)-FSD plus
+# the TDC correction with an h net (FSD step sizes for both nets) and the output
+# regularizer beta_reg * v_hat_h * h * grad h (beta_reg = 1).  Traces cut before adding
+# the new gradient when A_t was exploratory; all traces cleared at episode end.
+agent: stream_qrc
+source: "arXiv 2611.29178 Alg. 6, Table 1"
+common:
+  gamma: 0.99
+  lamda: 0.8
+  step_rule: fsd
+  lr: 1.0e-4
+  fsd_beta: 0.999
+  fsd_eps: 1.0e-8
+  act_first: false
+  h_lr: 1.0e-4
+  reg: output
+  beta_reg: 1.0
+  trace_cut: before
+  init: sparse_2024
+  sparsity: 0.9
+  layer_norm: true
+  activation: leaky_relu
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  exploration_fraction: 0.2    # 1M of 5M steps
+  reward_scaling: "2024"
+  bootstrap_on_truncation: true
+suites:
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  classic:   # not in the paper: generic settings, untuned
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  atari:   # not in the paper: generic settings, untuned
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 50000000
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    total_steps: 500000

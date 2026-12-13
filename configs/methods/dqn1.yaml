@@ -1,0 +1,49 @@
+# DQN1 (stream-x v3 App. E.3): CleanRL DQN with replay capacity 1, batch size 1,
+# training frequency 1, learning_starts 1; hard target copies (tau = 1) every
+# target_update_interval steps; ReLU, no LayerNorm, no sparse init; reward-sign
+# clipping and /255 pixel scaling on Atari.  This is one of the paper's two
+# default configurations (the other uses adam_b1: 0.0); the paper reports the
+# best of 30 configurations per game, see sweeps/tune_streaming_baselines_atari.yaml.
+agent: dqn
+source: "arXiv 2410.14606v3 App. E.1/E.3; CleanRL dqn_atari.py with buffer/batch 1"
+common:
+  gamma: 0.99
+  buffer_size: 1
+  batch_size: 1
+  learning_starts: 1
+  train_frequency: 1
+  target_update_interval: 1000
+  tau: 1.0
+  lr: 1.0e-4
+  adam_b1: 0.9
+  adam_b2: 0.999
+  adam_eps: 1.0e-8
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  exploration_fraction: 0.2
+  layer_norm: false
+  activation: relu
+  normalize_obs: false
+  reward_scaling: null
+  bootstrap_on_truncation: true
+suites:
+  classic:
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  atari:
+    # epsilon 1 -> 0.01 over the first 2.5M agent steps (5% of 50M)
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, clip_reward_sign: true, obs_scale: 0.00392156862745098}
+    total_steps: 50000000
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000

@@ -1,0 +1,45 @@
+[project]
+name = "usrl"
+version = "0.1.0"
+description = "A unified JAX benchmark for streaming deep reinforcement learning"
+readme = "README.md"
+authors = [{name = "Qingyuan Wu", email = "qingyuanwu4work@gmail.com"}]
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "jax>=0.4.30",
+    "numpy>=1.26",
+    "gymnasium>=1.0",
+    "pyyaml>=6.0",
+    "pandas>=2.0",
+]
+
+[project.optional-dependencies]
+gpu = ["jax[cuda12]>=0.4.30"]
+mujoco = ["gymnasium[mujoco]", "brax>=0.14.2,<0.15"]
+dmc = ["dm_control>=1.0.14", "playground==0.2.0", "mujoco-mjx==3.6.0", "mujoco==3.6.0"]
+minatar = ["minatar>=1.0.15", "gymnax==1.1.0"]
+atari = ["ale-py>=0.9", "opencv-python-headless>=4.8", "jaxtari==1.0.0", "pygame>=2.5", "envpool==1.2.9"]
+bsuite = ["gymnax==1.1.0"]
+craftax = ["craftax==1.7.0"]
+navix = ["navix==4.0.0"]
+kinetix = ["kinetix-env==3.0.2"]
+all = ["usrl[mujoco,dmc,minatar,atari,bsuite,craftax,navix,kinetix]"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+usrl-run = "usrl.runner:main"
+usrl-sweep = "usrl.slurm:main"
+usrl-analyze = "usrl.analysis.cli:main"
+usrl-status = "usrl.status:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["usrl*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not smoke'"
+markers = ["smoke: every method preset x one task per supported suite, a few hundred steps (pytest -m smoke)"]

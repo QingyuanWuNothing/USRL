@@ -1,0 +1,59 @@
+# ARC(lambda)-FSD (Elelimy & White, arXiv 2611.29178, App. E, Alg. 4): AC(lambda)-FSD with a
+# TDRC(lambda) critic (h net, FSD step sizes, output regularizer beta_reg = 1).  Actor as in AC(lambda)-FSD:
+# step sizes inside the traces (actor: from (grad log pi)^2; critic: from (grad v)^2;
+# alpha 1e-4, beta 0.999).  The entropy bonus is untraced: theta += tau v_hat * m_H with
+# m_H an EMA (0.9) of the entropy gradient; tau = 1e-4 (0 for Humanoid and
+# HumanoidStandup).  Gaussian policy (mean, softplus std); separate 128-128 LN nets,
+# sparse 0.9.  No official code.
+agent: stream_arc
+source: "arXiv 2611.29178 Alg. 4, Table 1"
+common:
+  h_lr: 1.0e-4
+  reg: output
+  beta_reg: 1.0
+  gamma: 0.99
+  lamda: 0.8
+  step_rule: fsd
+  lr: 1.0e-4
+  pi_optimizer: fsd
+  pi_optimizer_kwargs: {lr: 1.0e-4, inner: {beta: 0.999, eps: 1.0e-8}}
+  entropy: ema
+  fsd_beta: 0.999
+  fsd_eps: 1.0e-8
+  entropy_coeff: 1.0e-4
+  entropy_beta: 0.9
+  init: sparse_2024
+  sparsity: 0.9
+  arch: mlp
+  hidden: [128, 128]
+  reward_scaling: "2024"
+  bootstrap_on_truncation: true
+suites:
+  mujoco:
+    env: {clip_action: true}
+    total_steps: 5000000
+  dmc:   # not in the paper
+    env: {clip_action: true}
+    total_steps: 5000000
+  classic:   # not in the paper: generic settings, untuned
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  minatar:   # not in the paper: generic settings, untuned
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  atari:   # not in the paper: generic settings, untuned
+    agent: {arch: atari_cnn, hidden: [256], obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 50000000
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  kinetix:
+    env: {clip_action: true}
+    total_steps: 500000

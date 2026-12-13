@@ -1,0 +1,9 @@
+# GPU counterparts for 10 MuJoCo and 25 DM Control benchmark tasks.
+name: gpu_2026_control35
+methods: [stream_ac_2026, stream_rac_2026]
+envs: [configs/suites/gpu_mujoco.yaml, configs/suites/gpu_dmc.yaml]
+seeds: 0-29
+seeds_per_job: 10
+checkpoint_interval: 500000
+out: results
+slurm: {time: "72:00:00", cpus_per_task: 2, mem: 4G, setup: ["source .venv/bin/activate"]}
