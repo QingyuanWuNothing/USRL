@@ -7,6 +7,9 @@ A sweep file::
     envs: configs/suites/minatar5.yaml      # a suite file, or an explicit list
     seeds: 0-29
     seeds_per_job: 10                        # seeds vmapped inside one job
+    runtime_hyperparameters: false           # pass the grid/search float settings to the
+                                             # compiled program as inputs, so all configurations
+                                             # reuse one compilation cache entry per task
     configs_per_job: 1                       # grid/search configurations trained together in
                                              # one job and one compiled program (those that
                                              # differ only in float agent settings)
@@ -24,6 +27,7 @@ A sweep file::
         agent.target_update_interval: {choice: [500, 2000]}
     env_overrides: results/_sweeps/tune/best.yaml   # optional {method: {env: [overrides]}},
                                              # e.g. from ``usrl-analyze --select-best``
+    device: gpu                              # cpu trains without a GPU (small-network tasks)
     num_workers: 0                           # env worker processes per job
     checkpoint_interval: 1000000
     out: results
@@ -238,6 +242,19 @@ def job_command(sweep: dict, job: dict) -> str:
         cmd += ["--checkpoint-interval", str(int(float(sweep["checkpoint_interval"])))]
     for o in job["overrides"]:
         cmd += ["--set", o]
+    if sweep.get("device", "gpu") != "gpu":
+        cmd += ["--device", str(sweep["device"])]
+    if sweep.get("runtime_hyperparameters") and not job.get("variants"):
+        from .config import runtime_inputs
+        from .runner import resolve_run
+
+        search = sweep.get("search") or {}
+        keys = sorted(set(sweep.get("grid") or {}) | set(search.get("space") or {})
+                      | {k for d in search.get("defaults", []) for k in d})
+        resolved = resolve_run(job["method"], job["env"], None, job["overrides"])[3]
+        paths, _ = runtime_inputs(keys, [resolved], strict=False)   # other settings stay constants
+        if paths:
+            cmd += ["--runtime-settings", ",".join(".".join(("agent",) + p) for p in paths)]
     return " ".join(shlex.quote(c) for c in cmd)
 
 
@@ -261,7 +278,10 @@ def write_slurm(sweep: dict, jobs: list[dict], sweep_dir: Path) -> Path:
         *([] if iridisx else [f"#SBATCH --mem={s.get('mem', '8G')}"]),
         f"#SBATCH --output={sweep_dir.resolve()}/logs/%A_%a.out",
     ]
-    if not iridisx and not any(str(flag).startswith(("--gres", "--gpus")) for flag in s.get("extra", [])):
+    if sweep.get("device", "gpu") == "cpu":
+        if iridisx:
+            raise ValueError("the IRIDIS X GPU environment cannot run a device: cpu sweep")
+    elif not iridisx and not any(str(flag).startswith(("--gres", "--gpus")) for flag in s.get("extra", [])):
         lines.append("#SBATCH --gres=gpu:1")
     if not iridisx and s.get("partition"):
         lines.append(f"#SBATCH --partition={s['partition']}")

@@ -37,6 +37,7 @@ import socket
 import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -79,6 +80,22 @@ def resolve_run(method: str, env_id: str, suite: str | None, overrides: list[str
     return preset, env_id, suite, resolved
 
 
+def block_lengths(total_steps: int, log_interval: int, checkpoint_interval: int | None, start: int = 0) -> list[int]:
+    """Distinct block lengths remaining after step ``start``, longest first."""
+    lengths, t = set(), start
+    while t < total_steps:
+        end = min(total_steps, (t // log_interval + 1) * log_interval)
+        if checkpoint_interval:
+            end = min(end, (t // checkpoint_interval + 1) * checkpoint_interval)
+        gap = end - t
+        if gap >= 250:
+            lengths.add(250)
+        if gap % 250:
+            lengths.add(gap % 250)
+        t = end
+    return sorted(lengths, reverse=True)
+
+
 def _learner_signature(signature):
     # A fusion boundary changes compilation, but adds no learner state.
     strip = lambda cfg: {k: v for k, v in cfg.items() if k != "gradient_barrier"}
@@ -103,12 +120,17 @@ def run(
     resume: bool = False,
     verbose: bool = True,
     variants: list[dict] | None = None,
+    runtime_settings: list[str] | None = None,
+    device: str = "gpu",
 ):
     """Train and return the run directory.  ``variants`` is a list of
     ``{"run_name": ..., "overrides": [...]}``: configurations trained side by side in one
     compiled program (each on all ``seeds``), which may differ only in float
-    hyperparameters of the agent.  The return value is then the list of their directories."""
-    from .config import agent_variants, with_values
+    hyperparameters of the agent.  The return value is then the list of their directories.
+    Set device="cpu" to train on the CPU.
+    ``runtime_settings`` names float agent settings (``agent.lamda``) to pass to the compiled
+    program as inputs: runs that differ only in them then share one compilation cache entry."""
+    from .config import agent_variants, runtime_inputs, with_values
 
     batched = variants is not None
     if batched and (not variants or len({v["run_name"] for v in variants}) != len(variants)):
@@ -120,6 +142,11 @@ def run(
         resolveds.append(r)
     env_id, suite, resolved = env_id_, suite_, resolveds[0]
     paths, table = agent_variants(resolveds)
+    extra, extra_table = runtime_inputs(sorted(set(runtime_settings or [])), resolveds)
+    for i, path in enumerate(extra):
+        if path not in paths:
+            paths.append(path)
+            table = [row + [more[i]] for row, more in zip(table, extra_table)]
     total_steps = int(float(total_steps if total_steps is not None else resolved["total_steps"]))
     x64 = bool(resolved["x64"])
 
@@ -133,15 +160,22 @@ def run(
         raise ValueError("seeds must be nonempty and unique")
     if total_steps < 1 or log_interval < 1 or (checkpoint_interval is not None and checkpoint_interval < 1):
         raise ValueError("training and logging intervals must be positive")
+    if device not in ("gpu", "cpu"):
+        raise ValueError("device must be 'gpu' or 'cpu'")
     try:
-        gpu = jax.devices("gpu")[0]
+        gpu = jax.devices(device)[0]   # the training device (a CPU only when asked for)
     except (RuntimeError, IndexError) as exc:
-        raise RuntimeError("USRL training requires a JAX GPU backend. Allocate a GPU and install CUDA-enabled JAX.") from exc
+        if device == "cpu":
+            raise RuntimeError("No JAX CPU backend is visible; include cpu in JAX_PLATFORMS.") from exc
+        raise RuntimeError("USRL training requires a JAX GPU backend. Allocate a GPU and install CUDA-enabled JAX, "
+                           "or pass --device cpu for small runs.") from exc
     # Respect an explicit cache directory or a benchmark that disables caching.
     if not jax.config.jax_compilation_cache_dir:
         cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home()/".cache"))/"usrl"/"jax"
         jax.config.update("jax_compilation_cache_dir", str(cache))
-    with jax.default_device(gpu), jax.experimental.enable_x64(x64):
+    # The x64 context manager moved between JAX versions.
+    enable_x64 = jax.enable_x64 if hasattr(jax, "enable_x64") else jax.experimental.enable_x64
+    with jax.default_device(gpu), enable_x64(x64):
         if env_id.startswith("EnvPool/"):
             if suite != "atari":
                 raise ValueError("EnvPool/ IDs require the Atari suite")
@@ -209,7 +243,7 @@ def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps,
         "environment_backend": backend,
         "environment_backend_version": version(package),
         "device": gpu.device_kind,
-        "environment_device": "cpu" if isinstance(env, EnvPoolAtari) else "gpu",
+        "environment_device": "cpu" if isinstance(env, EnvPoolAtari) else gpu.platform,
         "scan_length": 250,
         "environment_options": env.pool.config if isinstance(env, EnvPoolAtari) else resolved["env"],
         "env_kwargs": resolved["env"],
@@ -217,7 +251,8 @@ def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps,
         "seeds": list(seeds),
         "total_steps": total_steps,
         "overrides": overrides,
-        **({"batched_with": names, "batched_settings": varying} if G > 1 else {}),
+        **({"batched_with": names, "batched_settings": varying} if G > 1 else
+           {"runtime_settings": varying} if varying else {}),
         "provenance": {
             "git_commit": _git_commit(),
             "host": socket.gethostname(),
@@ -254,12 +289,27 @@ def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps,
             return call
         initialize, block = explained(initialize), explained(block)
     signature = {k: config[k] for k in ("method", "agent", "agent_cfg", "env_id", "environment_backend_version", "env_kwargs", "seeds")}
+    signature["runtime_settings"] = sorted(varying)
     if G > 1:
         signature["batched"] = [(name, cfg) for name, cfg, _ in groups]
     if resume and checkpoint.exists():
         with checkpoint.open("rb") as f:
             saved = pickle.load(f)
         previous = saved.get("signature")
+        if previous and "runtime_settings" not in previous:
+            # Older runs recorded effective inputs in config.json. Released unbatched
+            # checkpoints used constants; batched checkpoints also encode varying keys.
+            metadata_path = outs[0] / "config.json"
+            metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
+            legacy_keys = metadata.get("batched_settings" if "batched" in previous else "runtime_settings")
+            if legacy_keys is None and "batched" in previous:
+                from .config import split_variants
+                paths, _ = split_variants([cfg for _, cfg in previous["batched"]])
+                legacy_keys = [".".join(("agent",) + path) for path in paths]
+            previous = dict(previous, runtime_settings=sorted(legacy_keys or []))
+        if previous and previous["runtime_settings"] != signature["runtime_settings"]:
+            raise ValueError(f"Checkpoint runtime settings {previous['runtime_settings']} differ from "
+                             f"requested settings {signature['runtime_settings']}")
         if not previous or _learner_signature(previous) != _learner_signature(signature):
             raise ValueError("Checkpoint belongs to a different training configuration, set of batched "
                              "configurations or environment backend")
@@ -315,6 +365,10 @@ def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps,
             _atomic_write(outs[g] / "status.json", json.dumps({"step": t, "total_steps": total_steps, "finished": final, "diverged": {str(k): v for k, v in sorted(diverged[g].items())}, "updated": time.strftime("%Y-%m-%dT%H:%M:%S")}))
 
     t = start_t
+    lengths = block_lengths(total_steps, log_interval, checkpoint_interval, start_t)
+    if len(lengths) > 1:
+        warnings.warn(f"Training from step {start_t} to {total_steps} uses {len(lengths)} distinct "
+                      f"training block lengths (steps): {lengths}", stacklevel=2)
     last_time, last_step = time.perf_counter(), t
     while t < total_steps:
         end = min(total_steps, (t // log_interval + 1) * log_interval)
@@ -391,6 +445,12 @@ def main(argv=None):
                    help='configurations to train together in one compiled program, as JSON or a JSON file: '
                         '[{"run_name": "lr1", "overrides": ["agent.lr=1.0"]}, ...]; they may differ only in '
                         'float agent settings, and each is written to its own run directory')
+    p.add_argument("--device", choices=["gpu", "cpu"], default="gpu",
+                   help="training device; cpu is meant for small-network tasks, smoke tests and debugging")
+    p.add_argument("--runtime-settings", default=None, metavar="KEYS",
+                   help="comma-separated float agent settings, e.g. agent.lamda,agent.optimizer_kwargs.lr, to pass "
+                        "to the compiled program as inputs instead of constants, so that runs differing only in "
+                        "their values reuse one compilation cache entry (results can differ by float rounding)")
     p.add_argument("--quiet", action="store_true")
     args = p.parse_args(argv)
     from .config import parse_seeds
@@ -402,6 +462,8 @@ def main(argv=None):
         args.method, args.env, parse_seeds(args.seeds), args.suite,
         None if args.total_steps is None else int(args.total_steps), args.out, args.set,
         args.num_workers, args.log_interval, args.checkpoint_interval, args.run_name, args.resume, not args.quiet, variants,
+        runtime_settings=[k for k in (args.runtime_settings or "").split(",") if k],
+        device=args.device,
     )
     print(f"[usrl] results written to {', '.join(map(str, out)) if isinstance(out, list) else out}")
 
