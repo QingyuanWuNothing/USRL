@@ -34,6 +34,9 @@ A sweep file::
       partition: null
       account: null
       max_concurrent: 200
+      jobs_per_gpu: 1                        # independent training processes sharing one
+                                             # allocated GPU (each keeps its own program and
+                                             # batch shape, so its results do not change)
       setup: ["source .venv/bin/activate"]   # lines run before each job
       extra: []                              # extra '#SBATCH ...' options
 
@@ -55,6 +58,7 @@ import argparse
 import itertools
 import json
 import math
+import os
 import shlex
 import subprocess
 import sys
@@ -241,12 +245,27 @@ def job_command(sweep: dict, job: dict) -> str:
     return " ".join(shlex.quote(c) for c in cmd)
 
 
+def together(cmds: list[str]) -> str:
+    """One shell line that runs ``cmds`` side by side and fails if any of them fails."""
+    if len(cmds) == 1:
+        return cmds[0]
+    started = " ".join(f"( {c} ) & pids+=($!);" for c in cmds)
+    return f'pids=(); {started} status=0; for pid in "${{pids[@]}}"; do wait "$pid" || status=1; done; exit $status'
+
+
 def write_slurm(sweep: dict, jobs: list[dict], sweep_dir: Path) -> Path:
     sweep_dir.mkdir(parents=True, exist_ok=True)
     (sweep_dir / "logs").mkdir(exist_ok=True)
-    cmds = [job_command(sweep, j) for j in jobs]
-    (sweep_dir / "jobs.txt").write_text("\n".join(cmds) + "\n")
     s = sweep.get("slurm", {}) or {}
+    share = int(s.get("jobs_per_gpu", 1))
+    if share < 1:
+        raise ValueError("slurm.jobs_per_gpu must be at least 1")
+    cmds = [job_command(sweep, j) for j in jobs]
+    # One line per array task: ``share`` training processes that use the task's GPU together.
+    cmds = [together(cmds[i:i + share]) for i in range(0, len(cmds), share)]
+    (sweep_dir / "jobs.txt").write_text("\n".join(cmds) + "\n")
+    if share > 1:   # one host thread per process, at least
+        s = dict(s, cpus_per_task=max(int(s.get("cpus_per_task", 4)), share))
     gpu_script = REPO_ROOT / "tools" / "iridisx.sbatch"
     iridisx = sweep.get("_iridisx", False)
     lines = ["#!/bin/bash"]
@@ -277,6 +296,8 @@ def write_slurm(sweep: dict, jobs: list[dict], sweep_dir: Path) -> Path:
         "set -euo pipefail",
         f"cd {REPO_ROOT}",
         "export MUJOCO_GL=disable",
+        # Processes that share a GPU must not each reserve most of its memory at start-up.
+        *(["export XLA_PYTHON_CLIENT_PREALLOCATE=false"] if share > 1 else []),
         *(["export USRL_GPU_TRAINING=1"] if iridisx else []),
         *(['export XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"'] if int(s.get("cpus_per_task", 4)) == 1 else []),
         *([] if iridisx else s.get("setup", [])),
@@ -294,11 +315,14 @@ def run_local(sweep: dict, jobs: list[dict], parallel: int):
     from concurrent.futures import ThreadPoolExecutor
 
     sweep = dict(sweep, _local=True)
+    env = dict(os.environ)
+    if parallel > 1:   # the jobs share this machine's GPU: none may reserve most of its memory
+        env.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 
     def go(job):
         cmd = job_command(sweep, job)
         print(f"[sweep] start {job['method']} {job['env']} {job['run_name']}", flush=True)
-        res = subprocess.run(cmd, shell=True, cwd=REPO_ROOT)
+        res = subprocess.run(cmd, shell=True, cwd=REPO_ROOT, env=env)
         print(f"[sweep] {'done' if res.returncode == 0 else 'FAILED'} {job['method']} {job['env']} {job['run_name']}", flush=True)
         return res.returncode
 

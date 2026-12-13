@@ -112,6 +112,18 @@ trajectories. On CartPole with Stream Q and 32 seeds, the best of four closely s
 learning rates in separate runs ranked third in the batched sweep. EnvPool tasks run
 separately.
 
+### Several jobs on one GPU
+
+One small-network learner leaves most of a GPU idle. `slurm: {jobs_per_gpu: N}` in a sweep
+file starts N of the sweep's jobs as separate processes inside each array task, on the one
+GPU that task was allocated. Every process compiles and runs exactly the program it would
+run alone, with the same batch shape, so this does not introduce the numerical differences
+that wider batches can. The array task fails if any of its processes fails; finished runs
+are skipped on resubmission as usual. The setting reserves at least N CPU cores per task
+and turns off JAX's GPU memory preallocation. Throughput per process when sharing has not
+been measured: check it on your hardware before relying on it (CUDA MPS, where the cluster
+offers it, usually helps).
+
 ### Tracking progress
 
 ```bash
