@@ -62,7 +62,8 @@ def obs_norm_step(stats: MeanStd, obs: jax.Array, shared_axis: int | None = None
         stats = meanstd_update(stats, obs)
         return stats, (obs - stats.mean) / jnp.sqrt(meanstd_var(stats) + eps)
     frames = jnp.moveaxis(obs, shared_axis, 0)
-    stats = jax.lax.fori_loop(0, frames.shape[0], lambda i, s: meanstd_update(s, frames[i]), stats)
+    for frame in frames:   # a static, short stack: unrolled, so no nested loop inside the training scan
+        stats = meanstd_update(stats, frame)
     mean = jnp.expand_dims(stats.mean, shared_axis)
     var = jnp.expand_dims(meanstd_var(stats), shared_axis)
     return stats, (obs - mean) / jnp.sqrt(var + eps)
