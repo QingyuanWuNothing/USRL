@@ -79,6 +79,15 @@ def resolve_run(method: str, env_id: str, suite: str | None, overrides: list[str
     return preset, env_id, suite, resolved
 
 
+def _learner_signature(signature):
+    # A fusion boundary changes compilation, but adds no learner state.
+    strip = lambda cfg: {k: v for k, v in cfg.items() if k != "gradient_barrier"}
+    out = {**signature, "agent_cfg": strip(signature["agent_cfg"])}
+    if "batched" in out:
+        out["batched"] = [(name, strip(cfg)) for name, cfg in out["batched"]]
+    return out
+
+
 def run(
     method: str,
     env_id: str,
@@ -251,7 +260,8 @@ def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps,
     if resume and checkpoint.exists():
         with checkpoint.open("rb") as f:
             saved = pickle.load(f)
-        if saved.get("signature") != signature:
+        previous = saved.get("signature")
+        if not previous or _learner_signature(previous) != _learner_signature(signature):
             raise ValueError("Checkpoint belongs to a different training configuration, set of batched "
                              "configurations or environment backend")
         if isinstance(env, EnvPoolAtari):
@@ -264,20 +274,27 @@ def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps,
             recent.extend(e[2] for e in saved["episodes"][-recent.maxlen:])
             diverged = [diverged]
         else:
+            if isinstance(saved["written"], dict):   # checkpoint of a run that predates batched configurations
+                saved = dict(saved, written=[saved["written"]], pending=[saved["pending"]])
+                diverged = [diverged]
             written = [dict(w) for w in saved["written"]]
             pending = [{k: list(v) for k, v in p.items()} for p in saved["pending"]]
             recent.extend(saved["recent"])
-        for g in range(G):   # drop rows written after the checkpoint
+        # Validate every committed prefix before modifying any log.
+        for g in range(G):
+            for name, path in logs[g].items():
+                if written[g][name] and (not path.exists() or path.stat().st_size < written[g][name]):
+                    raise ValueError(f"{path} is shorter than its checkpoint; restart without --resume")
+        for g in range(G):
             for name, path in logs[g].items():
                 if written[g][name]:
-                    if not path.exists() or path.stat().st_size < written[g][name]:
-                        raise ValueError(f"{path} is shorter than its checkpoint; restart without --resume")
                     with path.open("r+b") as f:
                         f.truncate(written[g][name])
                 else:
                     path.unlink(missing_ok=True)
     else:
         carry = initialize(jnp.asarray(seed_ids, dtype=jnp.uint32))
+        checkpoint.unlink(missing_ok=True)
         for g in range(G):
             for path in logs[g].values():
                 path.unlink(missing_ok=True)

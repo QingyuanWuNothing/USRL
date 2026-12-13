@@ -36,6 +36,17 @@ def test_catalog_preserves_distinct_names():
         canonical_id("dmc:dog-run")
 
 
+def test_checkpoint_compatibility_across_fusion_defaults():
+    from usrl.runner import _learner_signature
+
+    old = {"agent_cfg": {"gamma": 0.99}, "seeds": [0]}
+    new = {**old, "agent_cfg": {"gamma": 0.99, "gradient_barrier": "pi"}}
+    assert _learner_signature(old) == _learner_signature(new)
+    assert new["agent_cfg"]["gradient_barrier"] == "pi"
+    assert _learner_signature(old) != _learner_signature({**new, "seeds": [1]})
+    assert _learner_signature(old) != _learner_signature({**new, "agent_cfg": {"gamma": 0.9}})
+
+
 def test_device_checkpoint_continues_mid_episode(tmp_path, gpu):
     from usrl.runner import run
     options = dict(total_steps=19, log_interval=8, checkpoint_interval=7,

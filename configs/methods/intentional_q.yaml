@@ -34,3 +34,12 @@ suites:
     agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
     env: {max_episode_steps: 1000}
     total_steps: 500000
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    total_steps: 500000

@@ -111,6 +111,9 @@ class StreamAC(Agent):
         else:
             g_pi = jax.grad(self.logp)(pi, tr.s, tr.a)
             ent, g_ent = jax.value_and_grad(self.entropy)(pi, tr.s)
+            if self.discrete:
+                # Keep XLA from fusing both categorical gradient graphs into the FSD update.
+                g_pi, g_ent = jax.lax.optimization_barrier((g_pi, g_ent))
             ema = tmap(lambda m, g: self.entropy_beta * m + (1.0 - self.entropy_beta) * g, state["ent_ema"], g_ent)
             state = dict(state, ent_ema=ema)
             extra = tmap(lambda m: self.entropy_coeff * m, ema)

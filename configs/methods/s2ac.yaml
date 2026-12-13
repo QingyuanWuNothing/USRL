@@ -30,3 +30,5 @@ suites:
     envs:
       dmc:cartpole-swingup: {agent: {alpha0: 0.01}}
       dmc:finger-spin: {agent: {alpha0: 0.012}}
+  kinetix:
+    total_steps: 500000
