@@ -214,16 +214,19 @@ def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name,
         else:
             written, pending = dict(saved["written"]), {k: list(v) for k, v in saved["pending"].items()}
             recent.extend(saved["recent"])
-        for name, path in logs.items():   # drop rows written after the checkpoint
+        # Validate both committed prefixes before modifying either log.
+        for name, path in logs.items():
+            if written[name] and (not path.exists() or path.stat().st_size < written[name]):
+                raise ValueError(f"{path} is shorter than its checkpoint; restart without --resume")
+        for name, path in logs.items():
             if written[name]:
-                if not path.exists() or path.stat().st_size < written[name]:
-                    raise ValueError(f"{path} is shorter than its checkpoint; restart without --resume")
                 with path.open("r+b") as f:
                     f.truncate(written[name])
             else:
                 path.unlink(missing_ok=True)
     else:
         carry = initialize(jnp.asarray(seeds, dtype=jnp.uint32))
+        checkpoint.unlink(missing_ok=True)
         for path in logs.values():
             path.unlink(missing_ok=True)
     _atomic_write(out / "config.json", json.dumps(config, indent=2, default=str))
