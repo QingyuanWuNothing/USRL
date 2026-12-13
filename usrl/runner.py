@@ -123,7 +123,7 @@ def run(
         resolveds.append(r)
     env_id, suite, resolved = env_id_, suite_, resolveds[0]
     paths, table = agent_variants(resolveds)
-    extra, extra_table = runtime_inputs(runtime_settings or [], resolveds)
+    extra, extra_table = runtime_inputs(sorted(set(runtime_settings or [])), resolveds)
     for i, path in enumerate(extra):
         if path not in paths:
             paths.append(path)
@@ -263,12 +263,27 @@ def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps,
             return call
         initialize, block = explained(initialize), explained(block)
     signature = {k: config[k] for k in ("method", "agent", "agent_cfg", "env_id", "environment_backend_version", "env_kwargs", "seeds")}
+    signature["runtime_settings"] = sorted(varying)
     if G > 1:
         signature["batched"] = [(name, cfg) for name, cfg, _ in groups]
     if resume and checkpoint.exists():
         with checkpoint.open("rb") as f:
             saved = pickle.load(f)
         previous = saved.get("signature")
+        if previous and "runtime_settings" not in previous:
+            # Older runs recorded effective inputs in config.json. Released unbatched
+            # checkpoints used constants; batched checkpoints also encode varying keys.
+            metadata_path = outs[0] / "config.json"
+            metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
+            legacy_keys = metadata.get("batched_settings" if "batched" in previous else "runtime_settings")
+            if legacy_keys is None and "batched" in previous:
+                from .config import split_variants
+                paths, _ = split_variants([cfg for _, cfg in previous["batched"]])
+                legacy_keys = [".".join(("agent",) + path) for path in paths]
+            previous = dict(previous, runtime_settings=sorted(legacy_keys or []))
+        if previous and previous["runtime_settings"] != signature["runtime_settings"]:
+            raise ValueError(f"Checkpoint runtime settings {previous['runtime_settings']} differ from "
+                             f"requested settings {signature['runtime_settings']}")
         if not previous or _learner_signature(previous) != _learner_signature(signature):
             raise ValueError("Checkpoint belongs to a different training configuration, set of batched "
                              "configurations or environment backend")

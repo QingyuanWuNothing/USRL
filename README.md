@@ -128,7 +128,7 @@ reuse one cache entry. Unlike batching, each run keeps its own job and batch sha
 sweep file, `runtime_hyperparameters: true` does this for the grid and search settings that
 can be inputs (the same ones that can be batched, and not a setting whose value is 0); the
 rest stay constants. It is off by default because it changes the compiled program: results
-can differ from the constant form by float rounding, so choose one form per experiment.
+can differ from the constant form by float rounding, so choose one form per experiment. Resuming requires the same set of runtime settings.
 
 ### Tracking progress
 
