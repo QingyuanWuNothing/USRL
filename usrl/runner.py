@@ -24,6 +24,7 @@ Outputs (in ``<out>/<method>/<env>/<run_name>/``):
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import json
 from importlib.metadata import version
 import os
@@ -36,6 +37,8 @@ import time
 from pathlib import Path
 
 import numpy as np
+
+EPISODE_COLUMNS = ["seed", "step", "return", "length"]
 
 
 def _git_commit() -> str | None:
@@ -138,6 +141,7 @@ def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name,
            resume, verbose, log_interval, checkpoint_interval, gpu):
     import jax
     import jax.numpy as jnp
+    import pandas as pd
     from .device_loop import kernels
     from .envs.envpool_atari import EnvPoolAtari
 
@@ -182,8 +186,15 @@ def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name,
     }
     checkpoint = out / "checkpoint.pkl"
     start_t, acc_n = 0, 0
-    episodes, diag_rows, diverged = [], [], {}
+    diverged = {}
     acc = None
+    seed_ids = np.asarray(seeds)
+    # Logs are append-only: each flush writes only the rows produced since the last one,
+    # so logging cost does not grow with the length of the run or the number of seeds.
+    logs = {"episodes": out / "episodes.csv", "diagnostics": out / "diagnostics.csv"}
+    written = {"episodes": 0, "diagnostics": 0}      # bytes on disk that belong to this run
+    pending = {"episodes": [], "diagnostics": []}    # rows not yet on disk
+    recent = deque(maxlen=10 * len(seeds))           # last returns, for the progress line
     initialize, block, finite_per_seed = kernels(agent, env)
     signature = {k: config[k] for k in ("method", "agent", "agent_cfg", "env_id", "environment_backend_version", "env_kwargs", "seeds")}
     if resume and checkpoint.exists():
@@ -195,18 +206,41 @@ def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name,
         if isinstance(env, EnvPoolAtari):
             env.restore(saved["envpool_actions"], saved["t"])
         carry, acc = jax.device_put((saved["carry"], saved["acc"]), gpu)
-        start_t, acc_n = saved["t"], saved["acc_n"]
-        episodes, diag_rows, diverged = saved["episodes"], saved["diagnostics"], saved["diverged"]
+        start_t, acc_n, diverged = saved["t"], saved["acc_n"], saved["diverged"]
+        if "episodes" in saved:   # checkpoint written before logs became append-only
+            pending = {"episodes": [pd.DataFrame(saved["episodes"], columns=EPISODE_COLUMNS)],
+                       "diagnostics": [pd.DataFrame(saved["diagnostics"])] if saved["diagnostics"] else []}
+            recent.extend(e[2] for e in saved["episodes"][-recent.maxlen:])
+        else:
+            written, pending = dict(saved["written"]), {k: list(v) for k, v in saved["pending"].items()}
+            recent.extend(saved["recent"])
+        # Validate both committed prefixes before modifying either log.
+        for name, path in logs.items():
+            if written[name] and (not path.exists() or path.stat().st_size < written[name]):
+                raise ValueError(f"{path} is shorter than its checkpoint; restart without --resume")
+        for name, path in logs.items():
+            if written[name]:
+                with path.open("r+b") as f:
+                    f.truncate(written[name])
+            else:
+                path.unlink(missing_ok=True)
     else:
         carry = initialize(jnp.asarray(seeds, dtype=jnp.uint32))
+        checkpoint.unlink(missing_ok=True)
+        for path in logs.values():
+            path.unlink(missing_ok=True)
     _atomic_write(out / "config.json", json.dumps(config, indent=2, default=str))
 
     def flush(t, final=False):
-        import pandas as pd
-
-        pd.DataFrame(episodes, columns=["seed", "step", "return", "length"]).to_csv(out / "episodes.csv", index=False)
-        if diag_rows:
-            pd.DataFrame(diag_rows).to_csv(out / "diagnostics.csv", index=False)
+        if not written["episodes"]:   # the file exists from the first flush on, even with no episode
+            logs["episodes"].write_text(",".join(EPISODE_COLUMNS) + "\n")
+            written["episodes"] = logs["episodes"].stat().st_size
+        for name, path in logs.items():
+            if pending[name]:
+                with path.open("a", newline="") as f:
+                    pd.concat(pending[name]).to_csv(f, index=False, header=not written[name])
+                written[name] = path.stat().st_size
+                pending[name] = []
         _atomic_write(out / "status.json", json.dumps({"step": t, "total_steps": total_steps, "finished": final, "diverged": {str(k): v for k, v in sorted(diverged.items())}, "updated": time.strftime("%Y-%m-%dT%H:%M:%S")}))
 
     t = start_t
@@ -226,22 +260,25 @@ def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name,
             t += length
         done, scores, ages, invalid = jax.device_get(
             jax.tree_util.tree_map(lambda *xs: jnp.concatenate(xs), *events))
-        for offset, lane in zip(*np.nonzero(done)):
-            episodes.append((seeds[lane], first_step+int(offset), float(scores[offset,lane]), int(ages[offset,lane])))
+        offsets, lanes = np.nonzero(done)
+        if len(offsets):
+            returns = scores[offsets, lanes].astype(np.float64)
+            pending["episodes"].append(pd.DataFrame({"seed": seed_ids[lanes], "step": first_step + offsets,
+                                                     "return": returns, "length": ages[offsets, lanes]}))
+            recent.extend(returns[-recent.maxlen:])
         for offset, lane in zip(*np.nonzero(invalid)):
             diverged.setdefault(seeds[lane], first_step+int(offset))
         if t % log_interval == 0 or t == total_steps:
             for lane in np.flatnonzero(~np.asarray(finite_per_seed(carry[0]))):
                 diverged.setdefault(seeds[lane], t)
             means = jax.device_get(jax.tree_util.tree_map(lambda x: x / acc_n, acc))
-            for i, seed in enumerate(seeds):
-                diag_rows.append({"step": t, "seed": seed, **{k: float(v[i]) for k,v in means.items()}})
+            pending["diagnostics"].append(pd.DataFrame(
+                {"step": t, "seed": seed_ids, **{k: np.asarray(v, np.float64) for k, v in means.items()}}))
             acc, acc_n = None, 0
             flush(t)
             if verbose:
                 now = time.perf_counter()
                 rate = (t - last_step) / max(now - last_time, 1e-9)
-                recent = [episode[2] for episode in episodes[-10 * len(seeds):]]
                 summary = f"mean recent return {np.mean(recent):.2f}" if recent else "no episodes yet"
                 print(f"[usrl] {preset['name']} {env_id} step {t}/{total_steps} "
                       f"{rate:.0f} steps/s per seed ({len(seeds)} seeds), {summary}", flush=True)
@@ -250,7 +287,8 @@ def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name,
             tmp = checkpoint.with_suffix(".tmp")
             with tmp.open("wb") as f:
                 pickle.dump(dict(signature=signature, carry=jax.device_get(carry), acc=jax.device_get(acc),
-                                 acc_n=acc_n, t=t, episodes=episodes, diagnostics=diag_rows, diverged=diverged,
+                                 acc_n=acc_n, t=t, written=written, pending=pending, recent=list(recent),
+                                 diverged=diverged,
                                  envpool_actions=bytes(env.history) if isinstance(env, EnvPoolAtari) else None), f)
             os.replace(tmp, checkpoint)
     flush(total_steps, final=True)
