@@ -83,6 +83,35 @@ usrl-analyze results --out report --compare stream_q_2026 stream_sarsa_2026
 (IQM / median / mean / optimality gap with 95% CIs), `coverage.csv`, learning
 curves and an aggregate plot.
 
+### Optional batching for coarse hyperparameter search
+
+Batching is off by default (`configs_per_job: 1`). For an initial sweep, set
+`configs_per_job` above 1 or pass `--variants` to train compatible configurations
+side by side on the same seeds. Use the results to screen out clearly weaker settings.
+Keep close contenders and rerun each finalist separately on the same seeds and training
+budget before selecting the final configuration. Set `configs_per_job: 1` or omit
+`--variants` for these reruns, and use fresh output directories so finished screening
+runs are not skipped or resumed.
+
+For example, to screen two learning rates:
+
+```bash
+usrl-run --method stream_q_2026 --env CartPole-v1 --seeds 0-3 --variants \
+    '[{"run_name": "lr3e-4", "overrides": ["agent.optimizer_kwargs.lr=3e-4"]},
+      {"run_name": "lr1e-3", "overrides": ["agent.optimizer_kwargs.lr=1e-3"]}]'
+```
+
+Each configuration is written to its own run directory, exactly as if it had run alone,
+so `usrl-analyze` and `usrl-status` need no changes. In a sweep file, `configs_per_job: N`
+merges up to N grid/search configurations per job in this way; configurations that cannot
+share a program, including initializer settings such as `sparsity`, network sizes, and
+switches, are placed in separate jobs automatically. Each output directory must be distinct.
+For batched runs the first directory holds the shared checkpoint; resume with the same
+configurations in the same order. Batch width can change numerical results and training
+trajectories. On CartPole with Stream Q and 32 seeds, the best of four closely spaced
+learning rates in separate runs ranked third in the batched sweep. EnvPool tasks run
+separately.
+
 ### Tracking progress
 
 ```bash

@@ -26,6 +26,7 @@ import jax
 import jax.numpy as jnp
 
 from .. import nets
+from ..config import num
 from ..core import signals as S
 from ..core.agent import Agent, Signal, Term, register_agent
 from .actor_critic import gauss_logp
@@ -74,7 +75,7 @@ class StreamRAC(QActorCritic):
 
     def __init__(self, cfg, spec):
         super().__init__(cfg, spec)
-        self.alpha = float(cfg.get("entropy_coeff", 0.025)) / spec.action_dim
+        self.alpha = num(cfg.get("entropy_coeff", 0.025)) / spec.action_dim
 
     def sample(self, pi, obs, key):
         mu, pre_std = nets.net_apply(self.nets["pi"], pi, obs)
@@ -140,7 +141,7 @@ class AVG(QActorCritic):
         for k, v in dict(obs_norm_mode="gym", reward_scaling=None, init="orthogonal", layer_norm=False).items():
             cfg.setdefault(k, v)
         super().__init__(cfg, spec)
-        self.eta = float(cfg.get("entropy_coeff", 0.07))
+        self.eta = num(cfg.get("entropy_coeff", 0.07))
         self.pnorm = bool(cfg.get("pnorm", True))
         self.scaled_td = bool(cfg.get("scaled_td", True))
 
@@ -229,8 +230,8 @@ class S2AC(QActorCritic):
         if self.variant not in ("s2ac", "sdac"):
             raise ValueError(f"unknown variant {self.variant!r}")
         super().__init__(cfg, spec, pi_heads=2 if self.variant == "s2ac" else 1)
-        self.alpha0 = float(cfg.get("alpha0", 0.2))
-        self.noise_std = float(cfg.get("noise_std", 0.2))
+        self.alpha0 = num(cfg.get("alpha0", 0.2))
+        self.noise_std = num(cfg.get("noise_std", 0.2))
         low, high = jnp.asarray(spec.action_low, self.dtype), jnp.asarray(spec.action_high, self.dtype)
         self.scale, self.bias = (high - low) / 2.0, (high + low) / 2.0
 

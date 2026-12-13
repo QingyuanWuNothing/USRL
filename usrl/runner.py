@@ -19,6 +19,9 @@ Outputs (in ``<out>/<method>/<env>/<run_name>/``):
 * ``status.json``       progress / finished flag / ``diverged`` ({seed: first step at
                         which the agent state or its action became non-finite})
 * ``checkpoint.pkl``    (optional) agent state for resuming preempted jobs
+
+Several configurations that differ only in float hyperparameters can share one job and
+one compiled program (``--variants``); each still gets its own run directory as above.
 """
 
 from __future__ import annotations
@@ -59,11 +62,30 @@ def _safe(name: str) -> str:
     return name.replace("/", "_").replace(":", "_")
 
 
+def resolve_run(method: str, env_id: str, suite: str | None, overrides: list[str]):
+    """(preset, canonical env ID, suite, resolved configuration) of one run."""
+    from .config import apply_overrides, load_preset, resolve
+    from .envs import infer_suite
+    from .tasks import canonical_id, source_id
+
+    preset = load_preset(method)
+    env_id = canonical_id(env_id)
+    suite = suite or infer_suite(env_id)
+    resolved = resolve(preset, suite, source_id(env_id))
+    resolved = apply_overrides(
+        {"agent": resolved["agent_cfg"], "env": resolved["env_kwargs"], "total_steps": resolved["total_steps"], "x64": resolved["x64"]},
+        overrides,
+    ) | {"agent_name": resolved["agent"]}
+    return preset, env_id, suite, resolved
+
+
 def _learner_signature(signature):
     # A fusion boundary changes compilation, but adds no learner state.
-    cfg = dict(signature["agent_cfg"])
-    cfg.pop("gradient_barrier", None)
-    return {**signature, "agent_cfg": cfg}
+    strip = lambda cfg: {k: v for k, v in cfg.items() if k != "gradient_barrier"}
+    out = {**signature, "agent_cfg": strip(signature["agent_cfg"])}
+    if "batched" in out:
+        out["batched"] = [(name, strip(cfg)) for name, cfg in out["batched"]]
+    return out
 
 
 def run(
@@ -80,19 +102,24 @@ def run(
     run_name: str | None = None,
     resume: bool = False,
     verbose: bool = True,
+    variants: list[dict] | None = None,
 ):
-    from .config import apply_overrides, load_preset, resolve
-    from .envs import infer_suite
-    from .tasks import canonical_id, source_id
+    """Train and return the run directory.  ``variants`` is a list of
+    ``{"run_name": ..., "overrides": [...]}``: configurations trained side by side in one
+    compiled program (each on all ``seeds``), which may differ only in float
+    hyperparameters of the agent.  The return value is then the list of their directories."""
+    from .config import agent_variants, with_values
 
-    preset = load_preset(method)
-    env_id = canonical_id(env_id)
-    suite = suite or infer_suite(env_id)
-    resolved = resolve(preset, suite, source_id(env_id))
-    resolved = apply_overrides(
-        {"agent": resolved["agent_cfg"], "env": resolved["env_kwargs"], "total_steps": resolved["total_steps"], "x64": resolved["x64"]},
-        overrides or [],
-    ) | {"agent_name": resolved["agent"]}
+    batched = variants is not None
+    if batched and (not variants or len({v["run_name"] for v in variants}) != len(variants)):
+        raise ValueError("variants must be nonempty and have distinct run names")
+    variants = variants if batched else [{"run_name": run_name, "overrides": []}]
+    resolveds = []
+    for v in variants:
+        preset, env_id_, suite_, r = resolve_run(method, env_id, suite, list(overrides or []) + list(v["overrides"]))
+        resolveds.append(r)
+    env_id, suite, resolved = env_id_, suite_, resolveds[0]
+    paths, table = agent_variants(resolveds)
     total_steps = int(float(total_steps if total_steps is not None else resolved["total_steps"]))
     x64 = bool(resolved["x64"])
 
@@ -123,22 +150,35 @@ def run(
             except RuntimeError as exc:
                 raise RuntimeError("EnvPool ALE requires both CUDA and CPU to be visible to JAX. "
                                    "Use JAX_PLATFORMS=cuda,cpu.") from exc
+            if len(variants) > 1:
+                raise ValueError("EnvPool environments cannot be batched over configurations; run them as separate jobs")
             env = EnvPoolAtari(env_id, seeds, resolved["env"].get("max_episode_steps"), num_workers)
             env.record_actions = bool(checkpoint_interval)
         else:
             env = make_device_env(env_id, suite, **resolved["env"])
         try:
-            agent_cfg = dict(resolved["agent"], total_steps=total_steps, x64=x64)
-            agent = make_agent(resolved["agent_name"], agent_cfg, env.spec)
-            return _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name, resolved,
-                          overrides, resume, verbose, log_interval, checkpoint_interval, gpu)
+            agent_cfgs = [dict(r["agent"], total_steps=total_steps, x64=x64) for r in resolveds]
+            agent = make_agent(resolved["agent_name"], agent_cfgs[0], env.spec)
+            lane_values = None
+            if paths:   # the differing settings become per-lane inputs: variant-major, each on all seeds
+                import jax.numpy as jnp
+                build = lambda row: make_agent(resolved["agent_name"],
+                                               with_values(agent_cfgs[0], paths, list(row)), env.spec)
+                lane_values = (build, jnp.repeat(jnp.asarray(table, dtype=agent.dtype), len(seeds), axis=0))
+            groups = [(v["run_name"], cfg, list(overrides or []) + list(v["overrides"])) for v, cfg in zip(variants, agent_cfgs)]
+            outs = _train(preset, env, agent, groups, lane_values, [".".join(("agent",) + p) for p in paths],
+                          seeds, total_steps, out_dir, resolved,
+                          resume, verbose, log_interval, checkpoint_interval, gpu)
+            return outs if batched else outs[0]
         finally:
             if isinstance(env, EnvPoolAtari):
                 env.pool.close()
 
 
-def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name, resolved, overrides,
+def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps, out_dir, resolved,
            resume, verbose, log_interval, checkpoint_interval, gpu):
+    """``groups`` = one (run name, agent config, overrides) per configuration; lanes are
+    group-major, ``len(seeds)`` per group, and every group logs to its own directory."""
     import jax
     import jax.numpy as jnp
     import pandas as pd
@@ -146,16 +186,20 @@ def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name,
     from .envs.envpool_atari import EnvPoolAtari
 
     suite, env_id = env.spec.suite, env.spec.env_id
-    if run_name is None:
-        run_name = f"seeds_{min(seeds)}-{max(seeds)}" if len(seeds) > 1 else f"seed_{seeds[0]}"
-    out = Path(out_dir) / preset["name"] / _safe(env_id) / run_name
-    out.mkdir(parents=True, exist_ok=True)
+    default_name = f"seeds_{min(seeds)}-{max(seeds)}" if len(seeds) > 1 else f"seed_{seeds[0]}"
+    names = [name or default_name for name, _, _ in groups]
+    outs = [Path(out_dir) / preset["name"] / _safe(env_id) / name for name in names]
+    if len({out.resolve() for out in outs}) != len(outs):
+        raise ValueError("variants must have distinct output directories")
+    for out in outs:
+        out.mkdir(parents=True, exist_ok=True)
+    G, S = len(groups), len(seeds)
 
     backend = env_id.split("/")[0]
     package = {"JAX": "jax", "Gymnax": "gymnax", "Brax": "brax", "Playground": "playground",
                "BSuite": "gymnax", "Craftax": "craftax", "Navix": "navix", "Kinetix": "kinetix-env",
                "JAXtari": "jaxtari", "EnvPool": "envpool"}[backend]
-    config = {
+    configs = [{
         "method": preset["name"],
         "method_source": preset.get("source"),
         "agent": resolved["agent_name"],
@@ -172,7 +216,8 @@ def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name,
         "env_spec": {k: (list(v) if isinstance(v, tuple) else v) for k, v in env.spec.__dict__.items()},
         "seeds": list(seeds),
         "total_steps": total_steps,
-        "overrides": overrides or [],
+        "overrides": overrides,
+        **({"batched_with": names, "batched_settings": varying} if G > 1 else {}),
         "provenance": {
             "git_commit": _git_commit(),
             "host": socket.gethostname(),
@@ -183,65 +228,91 @@ def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name,
             "slurm_array_task": os.environ.get("SLURM_ARRAY_TASK_ID"),
             "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
         },
-    }
-    checkpoint = out / "checkpoint.pkl"
+    } for _, agent_cfg, overrides in groups]
+    config = configs[0]
+    checkpoint = outs[0] / "checkpoint.pkl"
     start_t, acc_n = 0, 0
-    diverged = {}
+    diverged = [{} for _ in groups]
     acc = None
-    seed_ids = np.asarray(seeds)
+    seed_ids = np.tile(np.asarray(seeds), G)
     # Logs are append-only: each flush writes only the rows produced since the last one,
     # so logging cost does not grow with the length of the run or the number of seeds.
-    logs = {"episodes": out / "episodes.csv", "diagnostics": out / "diagnostics.csv"}
-    written = {"episodes": 0, "diagnostics": 0}      # bytes on disk that belong to this run
-    pending = {"episodes": [], "diagnostics": []}    # rows not yet on disk
-    recent = deque(maxlen=10 * len(seeds))           # last returns, for the progress line
-    initialize, block, finite_per_seed = kernels(agent, env)
+    # Everything below is kept per group (g), in the order of ``groups``.
+    logs = [{"episodes": out / "episodes.csv", "diagnostics": out / "diagnostics.csv"} for out in outs]
+    written = [{"episodes": 0, "diagnostics": 0} for _ in groups]      # bytes on disk that belong to this run
+    pending = [{"episodes": [], "diagnostics": []} for _ in groups]    # rows not yet on disk
+    recent = deque(maxlen=10 * G * S)                # last returns, for the progress line
+    initialize, block, finite_per_seed = kernels(agent, env, lane_values)
+    if lane_values is not None:   # a setting used to choose code, not as a number, fails while tracing
+        def explained(fn):
+            def call(*args):
+                try:
+                    return fn(*args)
+                except (TypeError, jax.errors.JAXTypeError) as exc:
+                    raise ValueError(f"one of {varying} cannot vary inside one job for {preset['name']}: it selects "
+                                     "code rather than a number; run these configurations as separate jobs") from exc
+            return call
+        initialize, block = explained(initialize), explained(block)
     signature = {k: config[k] for k in ("method", "agent", "agent_cfg", "env_id", "environment_backend_version", "env_kwargs", "seeds")}
+    if G > 1:
+        signature["batched"] = [(name, cfg) for name, cfg, _ in groups]
     if resume and checkpoint.exists():
         with checkpoint.open("rb") as f:
             saved = pickle.load(f)
         previous = saved.get("signature")
         if not previous or _learner_signature(previous) != _learner_signature(signature):
-            raise ValueError("Checkpoint belongs to a different training configuration or environment backend")
+            raise ValueError("Checkpoint belongs to a different training configuration, set of batched "
+                             "configurations or environment backend")
         if isinstance(env, EnvPoolAtari):
             env.restore(saved["envpool_actions"], saved["t"])
         carry, acc = jax.device_put((saved["carry"], saved["acc"]), gpu)
         start_t, acc_n, diverged = saved["t"], saved["acc_n"], saved["diverged"]
         if "episodes" in saved:   # checkpoint written before logs became append-only
-            pending = {"episodes": [pd.DataFrame(saved["episodes"], columns=EPISODE_COLUMNS)],
-                       "diagnostics": [pd.DataFrame(saved["diagnostics"])] if saved["diagnostics"] else []}
+            pending = [{"episodes": [pd.DataFrame(saved["episodes"], columns=EPISODE_COLUMNS)],
+                        "diagnostics": [pd.DataFrame(saved["diagnostics"])] if saved["diagnostics"] else []}]
             recent.extend(e[2] for e in saved["episodes"][-recent.maxlen:])
+            diverged = [diverged]
         else:
-            written, pending = dict(saved["written"]), {k: list(v) for k, v in saved["pending"].items()}
+            if isinstance(saved["written"], dict):   # checkpoint of a run that predates batched configurations
+                saved = dict(saved, written=[saved["written"]], pending=[saved["pending"]])
+                diverged = [diverged]
+            written = [dict(w) for w in saved["written"]]
+            pending = [{k: list(v) for k, v in p.items()} for p in saved["pending"]]
             recent.extend(saved["recent"])
-        # Validate both committed prefixes before modifying either log.
-        for name, path in logs.items():
-            if written[name] and (not path.exists() or path.stat().st_size < written[name]):
-                raise ValueError(f"{path} is shorter than its checkpoint; restart without --resume")
-        for name, path in logs.items():
-            if written[name]:
-                with path.open("r+b") as f:
-                    f.truncate(written[name])
-            else:
-                path.unlink(missing_ok=True)
+        # Validate every committed prefix before modifying any log.
+        for g in range(G):
+            for name, path in logs[g].items():
+                if written[g][name] and (not path.exists() or path.stat().st_size < written[g][name]):
+                    raise ValueError(f"{path} is shorter than its checkpoint; restart without --resume")
+        for g in range(G):
+            for name, path in logs[g].items():
+                if written[g][name]:
+                    with path.open("r+b") as f:
+                        f.truncate(written[g][name])
+                else:
+                    path.unlink(missing_ok=True)
     else:
-        carry = initialize(jnp.asarray(seeds, dtype=jnp.uint32))
-        checkpoint.unlink(missing_ok=True)
-        for path in logs.values():
-            path.unlink(missing_ok=True)
-    _atomic_write(out / "config.json", json.dumps(config, indent=2, default=str))
+        carry = initialize(jnp.asarray(seed_ids, dtype=jnp.uint32))
+        for out in outs:
+            (out / "checkpoint.pkl").unlink(missing_ok=True)
+        for g in range(G):
+            for path in logs[g].values():
+                path.unlink(missing_ok=True)
+    for out, cfg in zip(outs, configs):
+        _atomic_write(out / "config.json", json.dumps(cfg, indent=2, default=str))
 
     def flush(t, final=False):
-        if not written["episodes"]:   # the file exists from the first flush on, even with no episode
-            logs["episodes"].write_text(",".join(EPISODE_COLUMNS) + "\n")
-            written["episodes"] = logs["episodes"].stat().st_size
-        for name, path in logs.items():
-            if pending[name]:
-                with path.open("a", newline="") as f:
-                    pd.concat(pending[name]).to_csv(f, index=False, header=not written[name])
-                written[name] = path.stat().st_size
-                pending[name] = []
-        _atomic_write(out / "status.json", json.dumps({"step": t, "total_steps": total_steps, "finished": final, "diverged": {str(k): v for k, v in sorted(diverged.items())}, "updated": time.strftime("%Y-%m-%dT%H:%M:%S")}))
+        for g in range(G):
+            if not written[g]["episodes"]:   # the file exists from the first flush on, even with no episode
+                logs[g]["episodes"].write_text(",".join(EPISODE_COLUMNS) + "\n")
+                written[g]["episodes"] = logs[g]["episodes"].stat().st_size
+            for name, path in logs[g].items():
+                if pending[g][name]:
+                    with path.open("a", newline="") as f:
+                        pd.concat(pending[g][name]).to_csv(f, index=False, header=not written[g][name])
+                    written[g][name] = path.stat().st_size
+                    pending[g][name] = []
+            _atomic_write(outs[g] / "status.json", json.dumps({"step": t, "total_steps": total_steps, "finished": final, "diverged": {str(k): v for k, v in sorted(diverged[g].items())}, "updated": time.strftime("%Y-%m-%dT%H:%M:%S")}))
 
     t = start_t
     last_time, last_step = time.perf_counter(), t
@@ -263,17 +334,23 @@ def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name,
         offsets, lanes = np.nonzero(done)
         if len(offsets):
             returns = scores[offsets, lanes].astype(np.float64)
-            pending["episodes"].append(pd.DataFrame({"seed": seed_ids[lanes], "step": first_step + offsets,
-                                                     "return": returns, "length": ages[offsets, lanes]}))
+            frame = pd.DataFrame({"seed": seed_ids[lanes], "step": first_step + offsets,
+                                  "return": returns, "length": ages[offsets, lanes]})
+            for g in range(G):
+                rows = frame if G == 1 else frame[lanes // S == g]
+                if len(rows):
+                    pending[g]["episodes"].append(rows)
             recent.extend(returns[-recent.maxlen:])
         for offset, lane in zip(*np.nonzero(invalid)):
-            diverged.setdefault(seeds[lane], first_step+int(offset))
+            diverged[lane // S].setdefault(seeds[lane % S], first_step+int(offset))
         if t % log_interval == 0 or t == total_steps:
             for lane in np.flatnonzero(~np.asarray(finite_per_seed(carry[0]))):
-                diverged.setdefault(seeds[lane], t)
+                diverged[lane // S].setdefault(seeds[lane % S], t)
             means = jax.device_get(jax.tree_util.tree_map(lambda x: x / acc_n, acc))
-            pending["diagnostics"].append(pd.DataFrame(
-                {"step": t, "seed": seed_ids, **{k: np.asarray(v, np.float64) for k, v in means.items()}}))
+            frame = pd.DataFrame(
+                {"step": t, "seed": seed_ids, **{k: np.asarray(v, np.float64) for k, v in means.items()}})
+            for g in range(G):
+                pending[g]["diagnostics"].append(frame.iloc[g * S:(g + 1) * S])
             acc, acc_n = None, 0
             flush(t)
             if verbose:
@@ -281,7 +358,8 @@ def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name,
                 rate = (t - last_step) / max(now - last_time, 1e-9)
                 summary = f"mean recent return {np.mean(recent):.2f}" if recent else "no episodes yet"
                 print(f"[usrl] {preset['name']} {env_id} step {t}/{total_steps} "
-                      f"{rate:.0f} steps/s per seed ({len(seeds)} seeds), {summary}", flush=True)
+                      f"{rate:.0f} steps/s per seed ({len(seeds)} seeds"
+                      f"{f' x {G} configurations' if G > 1 else ''}), {summary}", flush=True)
                 last_time, last_step = now, t
         if checkpoint_interval and t % checkpoint_interval == 0:
             tmp = checkpoint.with_suffix(".tmp")
@@ -292,7 +370,7 @@ def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name,
                                  envpool_actions=bytes(env.history) if isinstance(env, EnvPoolAtari) else None), f)
             os.replace(tmp, checkpoint)
     flush(total_steps, final=True)
-    return out
+    return outs
 
 
 def main(argv=None):
@@ -309,16 +387,23 @@ def main(argv=None):
     p.add_argument("--checkpoint-interval", type=int, default=None)
     p.add_argument("--run-name", default=None)
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--variants", default=None, metavar="JSON",
+                   help='configurations to train together in one compiled program, as JSON or a JSON file: '
+                        '[{"run_name": "lr1", "overrides": ["agent.lr=1.0"]}, ...]; they may differ only in '
+                        'float agent settings, and each is written to its own run directory')
     p.add_argument("--quiet", action="store_true")
     args = p.parse_args(argv)
     from .config import parse_seeds
 
+    variants = args.variants
+    if variants is not None:
+        variants = json.loads(variants if variants.lstrip().startswith("[") else Path(variants).read_text())
     out = run(
         args.method, args.env, parse_seeds(args.seeds), args.suite,
         None if args.total_steps is None else int(args.total_steps), args.out, args.set,
-        args.num_workers, args.log_interval, args.checkpoint_interval, args.run_name, args.resume, not args.quiet,
+        args.num_workers, args.log_interval, args.checkpoint_interval, args.run_name, args.resume, not args.quiet, variants,
     )
-    print(f"[usrl] results written to {out}")
+    print(f"[usrl] results written to {', '.join(map(str, out)) if isinstance(out, list) else out}")
 
 
 if __name__ == "__main__":

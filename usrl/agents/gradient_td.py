@@ -37,6 +37,7 @@ import jax.numpy as jnp
 from ..core.agent import register_agent
 from .actor_critic import StreamAC
 from .q import StreamQ
+from ..config import num
 
 tmap = jax.tree_util.tree_map
 
@@ -66,13 +67,13 @@ class GTDCritic:
         self.add("h", self.nets[c])
         del self.ops[c]
         self.step_rule = cfg.get("step_rule", "sgd")
-        self.lr = float(cfg.get("lr", 1e-4))
-        self.h_lr = float(cfg.get("h_lr", 1e-5))
-        self.fsd_beta = float(cfg.get("fsd_beta", 0.999))
-        self.fsd_eps = float(cfg.get("fsd_eps", 1e-8))
+        self.lr = num(cfg.get("lr", 1e-4))
+        self.h_lr = num(cfg.get("h_lr", 1e-5))
+        self.fsd_beta = num(cfg.get("fsd_beta", 0.999))
+        self.fsd_eps = num(cfg.get("fsd_eps", 1e-8))
         self.reg = cfg.get("reg", "weights")
-        self.beta_reg = float(cfg.get("beta_reg", 1.0))
-        self.gl = self.gamma * float(cfg.get("lamda", 0.8))
+        self.beta_reg = num(cfg.get("beta_reg", 1.0))
+        self.gl = self.gamma * num(cfg.get("lamda", 0.8))
         if self.reg not in ("weights", "output"):
             raise ValueError(f"unknown reg {self.reg!r}")
 

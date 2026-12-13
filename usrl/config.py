@@ -105,6 +105,89 @@ def apply_overrides(cfg: dict, overrides: list[str]) -> dict:
     return cfg
 
 
+def num(x):
+    """A numeric setting as a float, or unchanged when it is a traced per-lane value
+    (see ``split_variants``)."""
+    return x if hasattr(x, "aval") else float(x)
+
+
+def _leaves(cfg: dict, prefix=()) -> dict:
+    out = {}
+    for k, v in cfg.items():
+        if isinstance(v, dict):
+            out.update(_leaves(v, prefix + (k,)))
+        else:
+            out[prefix + (k,)] = v
+    return out
+
+
+def split_variants(cfgs: list[dict]) -> tuple[list[tuple], list[list[float]]]:
+    """Find what differs between configurations that are to share one compiled program.
+
+    Returns (paths, table): ``paths`` are the nested keys whose values differ and
+    ``table[i]`` holds configuration i's values for them.  Only float settings may
+    differ: they become per-lane inputs of the program.  Anything else (network sizes,
+    names, switches, integers) changes the program itself and raises ``ValueError``."""
+    flat = [_leaves(c) for c in cfgs]
+    if any(f.keys() != flat[0].keys() for f in flat):
+        raise ValueError("variants must set the same configuration keys")
+    paths = [k for k in flat[0] if any(f[k] != flat[0][k] for f in flat)]
+    for k in paths:
+        values = [f[k] for f in flat]
+        numeric = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values)
+        if not numeric or not any(isinstance(v, float) for v in values):
+            raise ValueError(f"{'.'.join(k)} = {values} cannot vary inside one job: only float settings can; "
+                             "run these configurations as separate jobs")
+        if len({(v > 0) - (v < 0) for v in values}) > 1:   # 0 commonly switches a feature off
+            raise ValueError(f"{'.'.join(k)} = {values} cannot vary inside one job: the values differ in sign "
+                             "or in being zero, which can switch a feature on or off; run them as separate jobs")
+    return paths, [[float(f[k]) for k in paths] for f in flat]
+
+
+# Only settings consumed as JAX arithmetic may become per-lane values.
+# Initializer settings and options used by Python branching need separate programs.
+_LANE_SETTINGS = {
+    "gamma", "lamda", "epsilon_start", "epsilon_end", "exploration_fraction",
+    "entropy_coeff", "entropy_beta", "lr", "h_lr", "fsd_beta", "fsd_eps", "beta_reg",
+    "v_min", "v_max", "noise_std", "alpha0", "reward_center_eta", "popart_beta",
+    "popart_eps", "obs_clip", "reward_clip",
+}
+_LANE_OPERATOR_PATHS = {
+    ("lr",), ("gamma",), ("lamda",), ("inner", "beta"), ("inner", "eps"),
+    ("outer", "beta"), ("outer", "eps"), ("glob", "eta"), ("glob", "floor"),
+    ("glob", "kappa"),
+}
+
+
+def agent_variants(resolved: list[dict]):
+    """Return traceable agent paths and lane values for both the runner and the sweep."""
+    paths, table = split_variants(resolved)
+    settings = _LANE_SETTINGS
+    if resolved[0]["agent_name"] in {"dqn", "ppo", "sac", "random"}:
+        settings = {"gamma", "obs_clip", "reward_clip"}
+    for path in paths:
+        section, *keys = path
+        scalar = len(keys) == 1 and keys[0] in settings
+        operator = len(keys) >= 2 and (keys[0] == "optimizer_kwargs" or keys[0].endswith("_optimizer_kwargs"))
+        if section != "agent" or not (scalar or (operator and tuple(keys[1:]) in _LANE_OPERATOR_PATHS)):
+            raise ValueError(f"{'.'.join(path)} cannot vary inside one job; run these configurations separately")
+        if keys == ["popart_beta"] and resolved[0]["agent"]["popart_beta"] < 0:
+            raise ValueError("negative popart_beta disables PopArt and cannot vary inside one job")
+    return [path[1:] for path in paths], table
+
+
+def with_values(cfg: dict, paths: list[tuple], values) -> dict:
+    """``cfg`` with ``values[i]`` at ``paths[i]`` (nested dicts along the way are copied)."""
+    out = dict(cfg)
+    for path, value in zip(paths, values):
+        node = out
+        for part in path[:-1]:
+            node[part] = dict(node[part])
+            node = node[part]
+        node[path[-1]] = value
+    return out
+
+
 def parse_seeds(spec: str) -> list[int]:
     """'0-29' -> [0..29]; '0,3,5' -> [0,3,5]; '7' -> [7]."""
     seeds: list[int] = []

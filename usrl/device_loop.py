@@ -5,10 +5,18 @@ import jax.numpy as jnp
 from .envs.envpool_atari import EnvPoolAtari
 
 
-def kernels(agent, env):
+def kernels(agent, env, variants=None):
+    """``variants = (build, table)`` runs several hyperparameter settings in one program:
+    ``table[lane]`` holds that lane's values and ``build(row)`` returns its agent.  The
+    agents must differ only in those values (``agent`` supplies everything structural)."""
     hybrid = isinstance(env, EnvPoolAtari)
+    build, table = variants or ((lambda row: agent), None)
 
-    def initialize_lane(seed, initial_obs):
+    def rows(lanes):   # one row of hyperparameters per lane (empty rows without variants)
+        return jnp.zeros((lanes, 0)) if table is None else table
+
+    def initialize_lane(seed, initial_obs, row):
+        agent = build(row)
         learner, run_key, first_key = jax.random.split(jax.random.PRNGKey(seed), 3)
         env_key, reset_key = jax.random.split(jax.random.fold_in(run_key, 0))
         if hybrid:
@@ -23,7 +31,7 @@ def kernels(agent, env):
 
     def initialize(seeds):
         initial = env.initial() if hybrid else jnp.zeros(seeds.shape)
-        return init_batch(seeds, initial)
+        return init_batch(seeds, initial, rows(seeds.shape[0]))
 
     def safe(action):
         invalid = ~jnp.all(jnp.isfinite(action))
@@ -31,7 +39,8 @@ def kernels(agent, env):
             invalid |= (action < 0) | (action >= env.spec.n_actions)
         return jnp.where(invalid, jnp.zeros_like(action), action), invalid
 
-    def learn(state, obs, action, raw, reward, term, trunc, run_key, t):
+    def learn(state, obs, action, raw, reward, term, trunc, run_key, row, t):
+        agent = build(row)
         key = jax.random.fold_in(run_key, t)
         update_key, first_key = jax.random.split(key)
         state, new_obs, scaled = agent.observe(state, raw, reward, term, trunc)
@@ -39,7 +48,8 @@ def kernels(agent, env):
                                            jnp.where(term | trunc, update_key, key))
         return state, new_obs, action, info, first_key
 
-    def reset_lane(carry, done, keys, provided):
+    def reset_lane(carry, done, keys, provided, row):
+        agent = build(row)
         state, simulator, obs, action, *rest = carry
         def reset(_):
             raw, sim = (provided, simulator) if hybrid else env.reset(keys[0])
@@ -64,15 +74,15 @@ def kernels(agent, env):
         if env.spec.time_limit is not None:
             trunc = trunc | (age >= env.spec.time_limit)
         done = term | trunc
-        state, obs, action, info, first_keys = jax.vmap(learn, in_axes=(0,0,0,0,0,0,0,0,None))(
-            state, obs, action, raw, reward, term, trunc, run_key, t)
+        state, obs, action, info, first_keys = jax.vmap(learn, in_axes=(0,0,0,0,0,0,0,0,0,None))(
+            state, obs, action, raw, reward, term, trunc, run_key, rows(run_key.shape[0]), t)
         score = score + reward.astype(jnp.float32)
         carry = (state, simulator, obs, action, env_key, run_key, jnp.where(done, 0, age),
                  jnp.where(done, 0., score))
 
         def reset_batch(c):
             provided = env.reset_done(done) if hybrid else done
-            return jax.vmap(reset_lane)(c, done, (reset_keys, first_keys), provided)
+            return jax.vmap(reset_lane)(c, done, (reset_keys, first_keys), provided, rows(done.shape[0]))
 
         carry = jax.lax.cond(jnp.any(done), reset_batch, lambda c: c, carry)
         return carry, (done, score, age, invalid, info)

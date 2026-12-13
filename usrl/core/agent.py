@@ -42,6 +42,7 @@ import jax
 import jax.numpy as jnp
 
 from .. import nets
+from ..config import num
 from .. import normalizers as N
 from . import signals as S
 from .operator import from_preset
@@ -167,7 +168,7 @@ class Agent:
         self.cfg = dict(cfg)
         self.gradient_barrier = cfg.get("gradient_barrier")
         self.spec = spec
-        self.gamma = float(cfg.get("gamma", 0.99))
+        self.gamma = num(cfg.get("gamma", 0.99))
         self.normalize_obs = bool(cfg.get("normalize_obs", True))
         self.obs_axis = cfg.get("obs_norm_shared_axis", None)
         self.reward_scaling = cfg.get("reward_scaling", "2026")
@@ -202,7 +203,7 @@ class Agent:
     def make_op(self, name: str, default: str = "streaming_v3", **fixed):
         c = self.cfg
         kw = {**c.get("optimizer_kwargs", {}), **c.get(f"{name}_optimizer_kwargs", {}), **fixed}
-        defaults = {"gamma": self.gamma, "lamda": float(c.get("lamda", 0.8))}
+        defaults = {"gamma": self.gamma, "lamda": num(c.get("lamda", 0.8))}
         return from_preset(c.get(f"{name}_optimizer", c.get("optimizer", default)), defaults=defaults, **kw)
 
     def init_learner(self, key) -> dict:
