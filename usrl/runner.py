@@ -37,6 +37,7 @@ import socket
 import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -77,6 +78,22 @@ def resolve_run(method: str, env_id: str, suite: str | None, overrides: list[str
         overrides,
     ) | {"agent_name": resolved["agent"]}
     return preset, env_id, suite, resolved
+
+
+def block_lengths(total_steps: int, log_interval: int, checkpoint_interval: int | None, start: int = 0) -> list[int]:
+    """Distinct block lengths remaining after step ``start``, longest first."""
+    lengths, t = set(), start
+    while t < total_steps:
+        end = min(total_steps, (t // log_interval + 1) * log_interval)
+        if checkpoint_interval:
+            end = min(end, (t // checkpoint_interval + 1) * checkpoint_interval)
+        gap = end - t
+        if gap >= 250:
+            lengths.add(250)
+        if gap % 250:
+            lengths.add(gap % 250)
+        t = end
+    return sorted(lengths, reverse=True)
 
 
 def _learner_signature(signature):
@@ -348,6 +365,10 @@ def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps,
             _atomic_write(outs[g] / "status.json", json.dumps({"step": t, "total_steps": total_steps, "finished": final, "diverged": {str(k): v for k, v in sorted(diverged[g].items())}, "updated": time.strftime("%Y-%m-%dT%H:%M:%S")}))
 
     t = start_t
+    lengths = block_lengths(total_steps, log_interval, checkpoint_interval, start_t)
+    if len(lengths) > 1:
+        warnings.warn(f"Training from step {start_t} to {total_steps} uses {len(lengths)} distinct "
+                      f"training block lengths (steps): {lengths}", stacklevel=2)
     last_time, last_step = time.perf_counter(), t
     while t < total_steps:
         end = min(total_steps, (t // log_interval + 1) * log_interval)
