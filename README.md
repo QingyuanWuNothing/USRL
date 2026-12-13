@@ -83,11 +83,17 @@ usrl-analyze results --out report --compare stream_q_2026 stream_sarsa_2026
 (IQM / median / mean / optimality gap with 95% CIs), `coverage.csv`, learning
 curves and an aggregate plot.
 
-### Several configurations in one job
+### Optional batching for coarse hyperparameter search
 
-Configurations that differ only in float hyperparameters of the agent (learning rate,
-`lamda`, `gamma`, exploration rates, ...) can train side by side in one compiled program,
-each on all seeds, instead of compiling and launching one job per configuration:
+Batching is off by default (`configs_per_job: 1`). For an initial sweep, set
+`configs_per_job` above 1 or pass `--variants` to train compatible configurations
+side by side on the same seeds. Use the results to screen out clearly weaker settings.
+Keep close contenders and rerun each finalist separately on the same seeds and training
+budget before selecting the final configuration. Set `configs_per_job: 1` or omit
+`--variants` for these reruns, and use fresh output directories so finished screening
+runs are not skipped or resumed.
+
+For example, to screen two learning rates:
 
 ```bash
 usrl-run --method stream_q_2026 --env CartPole-v1 --seeds 0-3 --variants \
@@ -101,10 +107,10 @@ merges up to N grid/search configurations per job in this way; configurations th
 share a program, including initializer settings such as `sparsity`, network sizes, and
 switches, are placed in separate jobs automatically. Each output directory must be distinct.
 For batched runs the first directory holds the shared checkpoint; resume with the same
-configurations in the same order. Batch shape and per-lane settings can change numerical
-results. In a single-H100 CartPole test with Stream Q, three of four learning rates
-produced different episode logs from separate runs after 81,920 steps per seed. Use
-separate jobs when reproducing a specific training trajectory. EnvPool tasks run separately.
+configurations in the same order. Batch width can change numerical results and training
+trajectories. On CartPole with Stream Q and 32 seeds, the best of four closely spaced
+learning rates in separate runs ranked third in the batched sweep. EnvPool tasks run
+separately.
 
 ### Tracking progress
 
