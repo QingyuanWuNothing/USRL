@@ -13,17 +13,18 @@ target networks.
 
 ## Stream-Q on Breakout
 
-On one NVIDIA H100, USRL reached **3.14 million environment steps in 7.73 minutes**.
-The official Stream-Q implementation took **112.57 minutes** on the same Gymnax
-Breakout task with the same hyperparameters. That is a **14.56× wall-clock speedup**
-at this sample count for seed 0. Mean return over the latest 100 completed
-episodes was **23.28** for USRL and **22.91** for the official implementation.
-[Official Stream-Q source](https://github.com/mohmdelsayed/streaming-drl/blob/9326fc3e23a401f28087ae2e41b635888740586b/stream_q_minatar.py)
+USRL completed **5 million environment steps in 12.17 minutes** on one NVIDIA H100.
+The official Stream-Q implementation took **177.65 minutes**, a **14.60× wall-clock
+speedup** for USRL. Both runs used seed 0, the same Gymnax Breakout environment and
+the same hyperparameters. Timing includes startup and compilation.
 
-![Breakout Stream-Q learning curves for seed 0, showing episode return against wall-clock minutes (left) and environment steps (right).](docs/assets/breakout-stream-q-seed0.png)
+| Return vs. wall-clock time | Return vs. environment steps |
+|---|---|
+| ![Breakout seed 0 return against elapsed training time in minutes](docs/assets/breakout-stream-q-seed0.png) | ![Breakout seed 0 return against environment steps in millions](docs/assets/breakout-stream-q-seed0-steps.png) |
 
-The snapshot shows the official run through 3.14 million steps and USRL through
-5 million steps. Both clocks include startup and compilation. [Curve data (CSV)](docs/assets/breakout-stream-q-seed0.csv)
+Every 10,000 steps, each curve reports the mean raw return over the most recent
+100 completed episodes. At 5 million steps this was **34.11 for USRL** and
+**25.77 for the official implementation**. [Curve data (CSV)](docs/assets/breakout-stream-q-seed0.csv) · [Official Stream-Q source](https://github.com/mohmdelsayed/streaming-drl/blob/9326fc3e23a401f28087ae2e41b635888740586b/stream_q_minatar.py)
 
 ## Project goals
 
