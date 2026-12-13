@@ -125,3 +125,85 @@ def test_batch_replaces_checkpoints_in_all_directories(tmp_path, gpu):
     reference = train(run_name="reference")
     for filename in ("episodes.csv", "diagnostics.csv"):
         assert (dirs[1] / filename).read_bytes() == (reference / filename).read_bytes()
+
+
+def test_runtime_inputs_selects_usable_settings():
+    from usrl.config import runtime_inputs
+    resolved = resolve_run("stream_q_2026", "CartPole-v1", None, ["agent.lamda=0.5"])[3]
+    paths, table = runtime_inputs(["agent.lamda", "agent.optimizer_kwargs.lr"], [resolved])
+    assert paths == [("lamda",), ("optimizer_kwargs", "lr")]
+    assert table == [[0.5, resolved["agent"]["optimizer_kwargs"]["lr"]]]
+    for key in ("agent.hidden", "agent.no_such_setting", "env.max_episode_steps"):
+        with pytest.raises(ValueError):
+            runtime_inputs([key], [resolved])
+        assert runtime_inputs([key, "agent.lamda"], [resolved], strict=False)[0] == [("lamda",)]
+    zero = resolve_run("stream_q_2026", "CartPole-v1", None, ["agent.lamda=0.0"])[3]
+    with pytest.raises(ValueError, match="nonzero"):   # 0 can switch a feature off
+        runtime_inputs(["agent.lamda"], [zero])
+
+
+def test_sweep_passes_swept_settings_as_runtime_inputs():
+    sweep = {"methods": ["stream_q_2026"], "envs": ["CartPole-v1"], "seeds": "0-1",
+             "grid": {"agent.lamda": [0.5, 0.8], "agent.hidden": [[32, 32], [64, 64]]}}
+    jobs = expand(sweep)
+    assert all("--runtime-settings" not in job_command(sweep, j) for j in jobs)   # off by default
+    commands = [job_command(dict(sweep, runtime_hyperparameters=True), j) for j in jobs]
+    assert all("--runtime-settings agent.lamda " in c + " " for c in commands)   # the network size stays a constant
+
+
+@pytest.mark.parametrize("settings", [[], ["agent.optimizer_kwargs.lr", "agent.lamda"]], ids=["constant", "runtime"])
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "legacy"])
+def test_checkpoint_runtime_settings(tmp_path, gpu, settings, legacy):
+    import pickle
+    from usrl.runner import run
+
+    def train(keys, **kwargs):
+        return run("stream_q_2026", "CartPole-v1", [0], total_steps=300, log_interval=100,
+                   checkpoint_interval=200, out_dir=tmp_path, verbose=False, runtime_settings=keys, **kwargs)
+
+    directory = train(settings)
+    checkpoint = directory / "checkpoint.pkl"
+    with checkpoint.open("rb") as f:
+        saved = pickle.load(f)
+    assert saved["t"] == 200
+    assert saved["signature"]["runtime_settings"] == sorted(settings)
+    if legacy:
+        del saved["signature"]["runtime_settings"]
+        checkpoint.write_bytes(pickle.dumps(saved))
+
+    def contents():
+        return {p.name: p.read_bytes() for p in directory.iterdir() if p.is_file()}
+
+    before = contents()
+    for other in ([[], ["agent.lamda"]] if settings else [["agent.lamda"]]):
+        with pytest.raises(ValueError, match="Checkpoint runtime settings"):
+            train(other, resume=True)
+        assert contents() == before
+
+    train(list(reversed(settings)), resume=True)
+    for name in ("episodes.csv", "diagnostics.csv"):
+        assert (directory / name).read_bytes() == before[name]
+
+
+def test_legacy_batched_checkpoint_recovers_implicit_inputs(tmp_path, gpu):
+    import pickle
+    from usrl.runner import run
+
+    variants = [{"run_name": name, "overrides": [f"agent.lamda={value}"]}
+                for name, value in [("A", 0.5), ("B", 0.8)]]
+
+    def train(**kwargs):
+        return run("stream_q_2026", "CartPole-v1", [0], variants=variants, total_steps=150,
+                   log_interval=50, checkpoint_interval=100, out_dir=tmp_path, verbose=False, **kwargs)
+
+    directories = train()
+    expected = [(d / "diagnostics.csv").read_bytes() for d in directories]
+    checkpoint = directories[0] / "checkpoint.pkl"
+    saved = pickle.loads(checkpoint.read_bytes())
+    del saved["signature"]["runtime_settings"]
+    checkpoint.write_bytes(pickle.dumps(saved))
+    (directories[0] / "config.json").unlink()
+    with pytest.raises(ValueError, match="Checkpoint runtime settings"):
+        train(runtime_settings=["agent.optimizer_kwargs.lr"], resume=True)
+    train(resume=True)
+    assert [(d / "diagnostics.csv").read_bytes() for d in directories] == expected

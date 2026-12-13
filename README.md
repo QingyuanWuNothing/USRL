@@ -112,6 +112,24 @@ trajectories. On CartPole with Stream Q and 32 seeds, the best of four closely s
 learning rates in separate runs ranked third in the batched sweep. EnvPool tasks run
 separately.
 
+### Reusing one compilation across configurations
+
+Hyperparameters are constants of the compiled program, so every configuration of a search
+compiles again even when the persistent cache is warm. `--runtime-settings` passes the named
+float agent settings to the program as inputs instead:
+
+```bash
+usrl-run --method stream_q_2026 --env CartPole-v1 --seeds 0-3 \
+    --set agent.optimizer_kwargs.lr=1e-3 --runtime-settings agent.optimizer_kwargs.lr,agent.lamda
+```
+
+Runs that differ only in the values of those settings then compile to the same program and
+reuse one cache entry. Unlike batching, each run keeps its own job and batch shape. In a
+sweep file, `runtime_hyperparameters: true` does this for the grid and search settings that
+can be inputs (the same ones that can be batched, and not a setting whose value is 0); the
+rest stay constants. It is off by default because it changes the compiled program: results
+can differ from the constant form by float rounding, so choose one form per experiment. Resuming requires the same set of runtime settings.
+
 ### Tracking progress
 
 ```bash

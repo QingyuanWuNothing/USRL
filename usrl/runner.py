@@ -103,12 +103,15 @@ def run(
     resume: bool = False,
     verbose: bool = True,
     variants: list[dict] | None = None,
+    runtime_settings: list[str] | None = None,
 ):
     """Train and return the run directory.  ``variants`` is a list of
     ``{"run_name": ..., "overrides": [...]}``: configurations trained side by side in one
     compiled program (each on all ``seeds``), which may differ only in float
-    hyperparameters of the agent.  The return value is then the list of their directories."""
-    from .config import agent_variants, with_values
+    hyperparameters of the agent.  The return value is then the list of their directories.
+    ``runtime_settings`` names float agent settings (``agent.lamda``) to pass to the compiled
+    program as inputs: runs that differ only in them then share one compilation cache entry."""
+    from .config import agent_variants, runtime_inputs, with_values
 
     batched = variants is not None
     if batched and (not variants or len({v["run_name"] for v in variants}) != len(variants)):
@@ -120,6 +123,11 @@ def run(
         resolveds.append(r)
     env_id, suite, resolved = env_id_, suite_, resolveds[0]
     paths, table = agent_variants(resolveds)
+    extra, extra_table = runtime_inputs(sorted(set(runtime_settings or [])), resolveds)
+    for i, path in enumerate(extra):
+        if path not in paths:
+            paths.append(path)
+            table = [row + [more[i]] for row, more in zip(table, extra_table)]
     total_steps = int(float(total_steps if total_steps is not None else resolved["total_steps"]))
     x64 = bool(resolved["x64"])
 
@@ -217,7 +225,8 @@ def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps,
         "seeds": list(seeds),
         "total_steps": total_steps,
         "overrides": overrides,
-        **({"batched_with": names, "batched_settings": varying} if G > 1 else {}),
+        **({"batched_with": names, "batched_settings": varying} if G > 1 else
+           {"runtime_settings": varying} if varying else {}),
         "provenance": {
             "git_commit": _git_commit(),
             "host": socket.gethostname(),
@@ -254,12 +263,27 @@ def _train(preset, env, agent, groups, lane_values, varying, seeds, total_steps,
             return call
         initialize, block = explained(initialize), explained(block)
     signature = {k: config[k] for k in ("method", "agent", "agent_cfg", "env_id", "environment_backend_version", "env_kwargs", "seeds")}
+    signature["runtime_settings"] = sorted(varying)
     if G > 1:
         signature["batched"] = [(name, cfg) for name, cfg, _ in groups]
     if resume and checkpoint.exists():
         with checkpoint.open("rb") as f:
             saved = pickle.load(f)
         previous = saved.get("signature")
+        if previous and "runtime_settings" not in previous:
+            # Older runs recorded effective inputs in config.json. Released unbatched
+            # checkpoints used constants; batched checkpoints also encode varying keys.
+            metadata_path = outs[0] / "config.json"
+            metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
+            legacy_keys = metadata.get("batched_settings" if "batched" in previous else "runtime_settings")
+            if legacy_keys is None and "batched" in previous:
+                from .config import split_variants
+                paths, _ = split_variants([cfg for _, cfg in previous["batched"]])
+                legacy_keys = [".".join(("agent",) + path) for path in paths]
+            previous = dict(previous, runtime_settings=sorted(legacy_keys or []))
+        if previous and previous["runtime_settings"] != signature["runtime_settings"]:
+            raise ValueError(f"Checkpoint runtime settings {previous['runtime_settings']} differ from "
+                             f"requested settings {signature['runtime_settings']}")
         if not previous or _learner_signature(previous) != _learner_signature(signature):
             raise ValueError("Checkpoint belongs to a different training configuration, set of batched "
                              "configurations or environment backend")
@@ -391,6 +415,10 @@ def main(argv=None):
                    help='configurations to train together in one compiled program, as JSON or a JSON file: '
                         '[{"run_name": "lr1", "overrides": ["agent.lr=1.0"]}, ...]; they may differ only in '
                         'float agent settings, and each is written to its own run directory')
+    p.add_argument("--runtime-settings", default=None, metavar="KEYS",
+                   help="comma-separated float agent settings, e.g. agent.lamda,agent.optimizer_kwargs.lr, to pass "
+                        "to the compiled program as inputs instead of constants, so that runs differing only in "
+                        "their values reuse one compilation cache entry (results can differ by float rounding)")
     p.add_argument("--quiet", action="store_true")
     args = p.parse_args(argv)
     from .config import parse_seeds
@@ -402,6 +430,7 @@ def main(argv=None):
         args.method, args.env, parse_seeds(args.seeds), args.suite,
         None if args.total_steps is None else int(args.total_steps), args.out, args.set,
         args.num_workers, args.log_interval, args.checkpoint_interval, args.run_name, args.resume, not args.quiet, variants,
+        [k for k in (args.runtime_settings or "").split(",") if k],
     )
     print(f"[usrl] results written to {', '.join(map(str, out)) if isinstance(out, list) else out}")
 
