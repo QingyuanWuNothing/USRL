@@ -59,6 +59,13 @@ def _safe(name: str) -> str:
     return name.replace("/", "_").replace(":", "_")
 
 
+def _learner_signature(signature):
+    # A fusion boundary changes compilation, but adds no learner state.
+    cfg = dict(signature["agent_cfg"])
+    cfg.pop("gradient_barrier", None)
+    return {**signature, "agent_cfg": cfg}
+
+
 def run(
     method: str,
     env_id: str,
@@ -193,7 +200,8 @@ def _train(preset, env, agent, agent_cfg, seeds, total_steps, out_dir, run_name,
     if resume and checkpoint.exists():
         with checkpoint.open("rb") as f:
             saved = pickle.load(f)
-        if saved.get("signature") != signature:
+        previous = saved.get("signature")
+        if not previous or _learner_signature(previous) != _learner_signature(signature):
             raise ValueError("Checkpoint belongs to a different training configuration or environment backend")
         if isinstance(env, EnvPoolAtari):
             env.restore(saved["envpool_actions"], saved["t"])

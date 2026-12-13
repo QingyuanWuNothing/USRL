@@ -36,3 +36,15 @@ suites:
     total_steps: 500000
   mujoco: {env: {clip_action: true}, total_steps: 5000000}
   dmc: {env: {clip_action: true}, total_steps: 5000000}
+  bsuite:
+    agent: {normalize_obs: false, obs_clip: null, reward_scaling: null, reward_clip: null}
+    total_steps: 500000
+  craftax:
+    agent: {normalize_obs: false, obs_clip: null, reward_scaling: null, reward_clip: null}
+    total_steps: 500000
+  navix:
+    agent: {normalize_obs: false, obs_clip: null, reward_scaling: null, reward_clip: null}
+    total_steps: 500000
+  kinetix:
+    env: {clip_action: true}
+    total_steps: 500000

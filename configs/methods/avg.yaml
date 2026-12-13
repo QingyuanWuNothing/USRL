@@ -37,3 +37,6 @@ suites:
       dmc:finger-spin: {agent: {pi_optimizer_kwargs: {lr: 3.8e-4}, q_optimizer_kwargs: {lr: 8.7e-5}, optimizer_kwargs: {momentum: 0.9}, entropy_coeff: 0.006, gamma: 0.95}}
       dmc:dog-run: {agent: {pi_optimizer_kwargs: {lr: 1.8e-5}, q_optimizer_kwargs: {lr: 4.8e-5}, entropy_coeff: 0.007, gamma: 0.97}}
       dmc:reacher-hard: {agent: {pi_optimizer_kwargs: {lr: 3.0e-6}, q_optimizer_kwargs: {lr: 4.9e-3}, entropy_coeff: 0.05, gamma: 0.97}}
+  kinetix:
+    env: {clip_action: true}
+    total_steps: 500000

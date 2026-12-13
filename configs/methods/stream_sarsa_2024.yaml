@@ -27,3 +27,12 @@ suites:
   atari:
     agent: {arch: atari_cnn, hidden: [256], obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
     total_steps: 10000000
+  bsuite:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true}
+    total_steps: 500000

@@ -26,3 +26,12 @@ suites:
     # Atari scripts pass done = terminated; observations normalized per frame before stacking
     agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
     total_steps: 10000000
+  bsuite:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000

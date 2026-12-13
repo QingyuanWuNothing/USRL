@@ -30,6 +30,8 @@ suites:
     env: {clip_action: true}
     total_steps: 5000000
   classic:   # not in the paper: generic settings, untuned
+    envs:
+      CartPole-v1: {agent: {gradient_barrier: pi}}
     agent: {arch: mlp, hidden: [128, 128]}
     env: {max_episode_steps: 1000}
     total_steps: 500000
@@ -39,3 +41,15 @@ suites:
   atari:   # not in the paper: generic settings, untuned
     agent: {arch: atari_cnn, hidden: [256], obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
     total_steps: 50000000
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  kinetix:
+    env: {clip_action: true}
+    total_steps: 500000
