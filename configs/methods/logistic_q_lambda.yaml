@@ -1,0 +1,51 @@
+# Logistic TD(lambda) (arm (a) of the "bounded-link critic" idea).  NEW PRESET, UNVALIDATED:
+# no training curves exist for it.  The method itself is an ordinary canonical-link TD,
+# not claimed as new: the scalar head's output f is read through
+#     v = v_min + (v_max - v_min) * sigmoid(f),
+# the trace follows grad f and the signal is (y - v)/(v_max - v_min) with the target y
+# projected onto [v_min, v_max].  That is the exact gradient of a 2-atom C51 cross-entropy,
+# so the signal lies in [-1, 1] without clipping and traces are kept.  Greedy actions and
+# bootstraps use v.  Everything else is the Stream Q(lambda) 2024 recipe; the support is
+# stream_c51_adam's (returns are in scaled-reward units), so that the comparison with
+# streaming C51 isolates "bounded loss" from "categorical representation".
+# v starts at the midpoint of the support.  A return outside [v_min, v_max] cannot be
+# represented (the value saturates), exactly as for C51.
+agent: stream_q
+source: "new, unvalidated (bounded-link critic, arm a); recipe of stream_q_2024, support of stream_c51_adam"
+common:
+  value_link: logistic
+  v_min: -10.0
+  v_max: 10.0
+  act_first: false
+  trace_cut: after
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: obgd
+  optimizer_kwargs: {lr: 1.0, glob: {kappa: 2.0}}
+  init: sparse_2024
+  sparsity: 0.9
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  reward_scaling: "2024"
+  bootstrap_on_truncation: false
+suites:
+  classic:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    env: {max_episode_steps: 10000}
+    total_steps: 500000
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128], exploration_fraction: 0.2}
+    total_steps: 5000000
+  atari:
+    # Atari scripts pass done = terminated; observations normalized per frame before stacking
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 10000000
+  bsuite:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000

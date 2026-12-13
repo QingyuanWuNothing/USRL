@@ -11,6 +11,11 @@ for a plain loss gradient), one step is::
     θ  ← θ + lr · α · m ⊘ D                      OUTER    per-weight D;  GLOBAL  one scalar α
     z  ← 0 if reset
 
+An optional per-step factor ``past = κ`` gives the "past-only" form used when the current
+state is covered by an untraced term (shift-trace C51): the signal multiplies the old
+trace only, ``u = δ̃·ρ·γλ·z (+ P ⊙ extra)``, and the old trace is stored decayed,
+``z ← κ·ρ·γλ·z + g̃`` (an error-dependent λ).  ``past=None`` is the update above.
+
 Each stage is a small registered function, so a new step-size idea is one function plus
 a config entry.  ``PRESETS`` reproduces every optimizer in the repo exactly
 (tests/test_operator.py).
@@ -240,7 +245,9 @@ def make_operator(
     name, or ``{"kind": name, **kwargs}``; ``error`` is a list of such specs applied in
     order.  The returned ``update`` has the TraceOptimizer signature plus two optional
     arguments: ``rho`` (multiplies the old trace: 0 cuts it *before* the new gradient is
-    added) and ``extra`` (a direction added to the raw update without entering the trace)."""
+    added) and ``extra`` (a direction added to the raw update without entering the trace).
+    ``past`` (None, or a scalar κ) selects the past-only form: this step's signal multiplies
+    the old trace only and the old trace is stored decayed by κ (see the module docstring)."""
     gl = gamma * lamda
     s_inner, s_outer, s_glob = _build(INNER, inner), _build(OUTER, outer), _build(GLOBAL, glob)
     s_error = [_build(ERROR, e) for e in (error or ())]
@@ -256,7 +263,7 @@ def make_operator(
             error=tuple(e[0](params) for e in s_error),
         )
 
-    def update(state: OpState, params, grad, delta, reset=False, rho=1.0, extra=None):
+    def update(state: OpState, params, grad, delta, reset=False, rho=1.0, extra=None, past=None):
         t = state.t + 1
         dt = _dtype(params)
         tf = t.astype(dt)
@@ -275,6 +282,10 @@ def make_operator(
             inner_state, p = s_inner[1](state.inner, ctx)
             g = tmap(lambda p, g: p * g, p, grad)
         z = tmap(lambda z, g: (rho * gl) * z + g, state.z, g)
+        z_next = z
+        if past is not None:   # the signal acts on earlier steps only; they then decay by ``past``
+            z_next = tmap(lambda z, g: jnp.asarray(rho * gl * past, z.dtype) * z + g, state.z, g)
+            z = tmap(lambda z: (rho * gl) * z, state.z)
         ctx["z"] = z
 
         # raw update
@@ -305,7 +316,7 @@ def make_operator(
             params = tmap(lambda p, s, k: p + scale.astype(p.dtype) * s / k, params, step, big_d)
 
         keep = 1.0 - jnp.asarray(reset, jnp.float32)
-        z = tmap(lambda z: z * keep.astype(z.dtype), z)
+        z = tmap(lambda z: z * keep.astype(z.dtype), z_next)
         info = {"step_size": scale.astype(jnp.float32), "trace_l1": _l1_div(ctx["z"], None).astype(jnp.float32)}   # trace before the reset
         return params, OpState(z, m_state, t, inner_state, outer_state, glob_state, tuple(err_states)), info
 

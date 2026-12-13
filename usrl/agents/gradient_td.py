@@ -61,6 +61,8 @@ def step_sizes(rule, m, grad, t, alpha, beta, eps):
 class GTDCritic:
     """Mixin: replaces the critic's operator step by the gradient-TD step above."""
 
+    value_link_ok = False
+
     def __init__(self, cfg, spec):
         super().__init__(cfg, spec)
         c = self.critic

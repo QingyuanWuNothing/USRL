@@ -15,6 +15,9 @@ and PopArt variants.  They differ only in configuration:
 * ``carry_action``: keep a′ across an episode reset (stream-x 2024 SARSA).
 * ``optimizer`` / ``optimizer_kwargs``: the update operator (core/operator.py).
 * ``epsilon_start``, ``epsilon_end``, ``exploration_fraction``, ``total_steps``.
+* ``value_link: logistic`` (+ ``v_min``, ``v_max``): the head's output f is read through
+  v = v_min + (v_max - v_min)·sigmoid(f); actions and bootstraps use v, the trace follows
+  ∇f and the signal is δ/(v_max - v_min)  (core/signals.py).
 
 ``stream_c51`` replaces the scalar TD error by a categorical cross-entropy loss.
 """
@@ -33,6 +36,7 @@ from ..core.agent import Agent, Signal, Term, linear_schedule, register_agent, t
 @register_agent("stream_q")
 class StreamQ(Agent):
     critic = "q"
+    value_link_ok = True
 
     def __init__(self, cfg, spec):
         super().__init__(cfg, spec)
@@ -44,6 +48,7 @@ class StreamQ(Agent):
         if self.backup not in S.BACKUPS or self.trace_cut not in ("after", "before", "none"):
             raise ValueError(f"unknown backup {self.backup!r} or trace_cut {self.trace_cut!r}")
         self.carry_action_across_reset = bool(cfg.get("carry_action", False))
+        self.linked = self.value_link_ok and S.link_enabled(self)
         self.add("q", self.make_net(self.q_heads()), self.make_op("q"))
         self.eps_start = num(cfg.get("epsilon_start", 1.0))
         self.eps_end = num(cfg.get("epsilon_end", 0.01))
@@ -56,11 +61,18 @@ class StreamQ(Agent):
         return dict(state, t=jnp.zeros((), jnp.int32), last_nongreedy=jnp.zeros((), bool))
 
     # ---- estimator -----------------------------------------------------------
-    def q(self, params, obs):
+    def q_raw(self, params, obs):
+        """The scalar head's output f(s, ·), before any value link."""
         return nets.net_apply(self.nets["q"], params, obs)[0]
 
+    def q(self, params, obs):
+        """Action values: what the behaviour policy and the backup read."""
+        f = self.q_raw(params, obs)
+        return S.link_value(self, f) if self.linked else f
+
     def predict(self, params, tr):
-        return self.q(params, tr.s)[tr.a]
+        # under a value link the differentiated prediction is f, so the trace follows ∇f
+        return (self.q_raw if self.linked else self.q)(params, tr.s)[tr.a]
 
     def bootstrap(self, params, tr, a2=None, eps=0.0):
         return S.BACKUPS[self.backup](self.q(params, tr.s2), a2, eps)
@@ -129,6 +141,8 @@ class StreamC51(StreamQ):
     [A, K] over fixed atoms in [``v_min``, ``v_max``] (``n_atoms``); the target
     distribution at a* = argmax q(s′,·) is projected onto the support and the loss is
     the cross-entropy.  The signal is that loss, descended with the operator (δ = -1)."""
+
+    value_link_ok = False
 
     def __init__(self, cfg, spec):
         self.n_atoms = int(cfg.get("n_atoms", 200))

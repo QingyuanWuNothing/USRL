@@ -1,0 +1,56 @@
+# Budgeted shift-trace C51(lambda) (arm (c) of the "bounded-link critic" idea).
+# NEW METHOD, UNVALIDATED: no training curves exist for it, and it has known weaknesses.
+# Streaming C51 (stream_c51_adam, same settings) plus ONE eligibility trace that shifts
+# the mean of past predictions:
+#     u = psi * rho*gamma*lambda * z - grad L        psi = clip(delta_mean, +-shift_clip * D)
+#     z <- rho*gamma*lambda * (1 - |psi| / (shift_budget * D)) * z + grad sum_k (S m)_k logit_k
+# with D the atom spacing (usrl/agents/bounded_link.py).  shift_clip: 0 or lamda: 0 is
+# stream_c51_adam exactly; shift_budget: .inf removes the accumulated-shift budget.
+# Known weaknesses (tests/test_bounded_link.py reports the numbers):
+#  * the implied target m + E*(S m) is not a distribution (negative entries);
+#  * on a tabular chain the speed-up over C51(0) appears when the reward sits on the edge
+#    atom of the support and mostly disappears for a support wider than the return range;
+#    v_min / v_max / n_atoms below are stream_c51_adam's and are NOT tight;
+#  * with 200 atoms on [-10, 10], D = 0.1: every mean error above 0.1 is clipped, and where
+#    the clip binds the traced signal is sign(delta) (the binding rate is logged as shift_bind);
+#  * Adam's momentum on a traced update is an untested combination.
+agent: shift_c51
+source: "new, unvalidated (bounded-link critic, arm c); all other settings from stream_c51_adam"
+common:
+  lamda: 0.8
+  shift_clip: 1.0         # c_s: per-step clip of the traced mean error, in atom spacings
+  shift_budget: 5.0       # B >= c_s: total shift credited to one visit <= gamma*lambda*B*D
+  act_first: false
+  trace_cut: before       # Watkins: the old trace is dropped when the action just taken was exploratory
+  n_atoms: 200
+  v_min: -10.0
+  v_max: 10.0
+  gamma: 0.99
+  optimizer: adam
+  optimizer_kwargs: {lr: 4.6e-5, momentum: 0.999, outer: {beta: 0.999, eps: 0.01}}
+  init: sparse_2024
+  sparsity: 0.9
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  reward_scaling: "2024"
+  bootstrap_on_truncation: false
+suites:
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128], exploration_fraction: 0.2}
+    total_steps: 5000000
+  atari:
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 50000000
+  classic:   # not in the paper: generic settings, untuned
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    env: {max_episode_steps: 10000}
+    total_steps: 500000
+  bsuite:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000

@@ -7,6 +7,8 @@ One TD error for every value-based estimator::
 * ``BACKUPS``     B for discrete action values: what to bootstrap from at s′.
 * value maps      ``reward_center_eta > 0``: differential TD (μ = a learned bias b);
                   ``popart_beta > 0``: PopArt (σ, μ from running target statistics).
+* value link      ``value_link: logistic``: Q = v_min + (v_max - v_min)·sigmoid(f), a
+                  bounded (non-affine) map whose matching loss gives a bounded signal.
 * ``td_error``    computes δ, the prediction and its gradient under the active map.
 
 To try a new Bellman operator, register a backup; to try a new target normalization,
@@ -127,11 +129,45 @@ def popart_step(agent, state, params, opt_state, y_raw):
     return params, opt_state, state, y_n
 
 
+# ---------------------------------------------------------------- logistic link
+# Canonical-link TD (an ordinary GLM device, not a new method).  The net outputs f; the
+# value is v = v_min + R·p with p = sigmoid(f), R = v_max - v_min.  With the target
+# y = r + γ c B[v](s′) projected onto [v_min, v_max] and m = (y - v_min)/R, the matching
+# loss is the 2-atom cross-entropy  L = -m log p - (1-m) log(1-p),  and
+#     -∇L = (m - p) ∇f = ((y - v)/R) ∇f.
+# So the signal is δ/R, in [-1, 1] without clipping, and the trace follows ∇f (the link's
+# derivative cancels).  In expectation the signal is (E[y] - v)/R: the fixed point is E[y].
+
+
+def link_enabled(agent) -> bool:
+    kind = agent.cfg.get("value_link")
+    if kind in (None, "identity"):
+        return False
+    if kind != "logistic":
+        raise ValueError(f"unknown value_link {kind!r}; available: 'logistic'")
+    return True
+
+
+def link_range(agent):
+    return num(agent.cfg.get("v_min", -10.0)), num(agent.cfg.get("v_max", 10.0))
+
+
+def link_value(agent, f):
+    """The value read through the link: v_min + (v_max - v_min)·sigmoid(f)."""
+    lo, hi = link_range(agent)
+    return lo + (hi - lo) * jax.nn.sigmoid(f)
+
+
 def init_value_map(agent, state: dict) -> dict:
     """Add the state of the active value map (nothing when both are off)."""
     zero = jnp.zeros((), agent.dtype)
     if center_enabled(agent) and popart_enabled(agent):
         raise ValueError("PopArt and reward centering cannot be combined")
+    if link_enabled(agent):
+        if not getattr(agent, "value_link_ok", False):
+            raise ValueError(f"value_link is not supported by {type(agent).__name__}")
+        if center_enabled(agent) or popart_enabled(agent):
+            raise ValueError("value_link cannot be combined with PopArt or reward centering")
     if center_enabled(agent):
         state = dict(state, center_b=zero, center_z=zero)
     if popart_enabled(agent):
@@ -145,8 +181,20 @@ def init_value_map(agent, state: dict) -> dict:
 def td_error(agent, state, name, tr, predict, bootstrap):
     """δ for the estimator ``name``.  ``predict(params)`` is the scalar prediction f(s,a);
     ``bootstrap(params)`` is B[f](s′).  Returns (state, δ, value, ∇f) where ``value`` is
-    the prediction in reward units (for logging)."""
+    the prediction in reward units (for logging).
+
+    Under ``value_link: logistic`` the contract differs: ``predict`` is the pre-link output
+    f(s,a), ``bootstrap`` is already in value units (the agent applies the link before the
+    backup), and the returned δ is the canonical signal (y - v)/(v_max - v_min)."""
     params = state[name]
+    if link_enabled(agent):
+        lo, hi = link_range(agent)
+        f, grad = jax.value_and_grad(predict)(params)
+        p = jax.nn.sigmoid(f)
+        y = tr.r + agent.gamma * tr.cont * jax.lax.stop_gradient(bootstrap(params))
+        if agent.cfg.get("value_link_project", True):   # the 2-atom C51 projection of the target
+            y = jnp.clip(y, lo, hi)
+        return state, (y - lo) / (hi - lo) - p, lo + (hi - lo) * p, grad
     if popart_enabled(agent):
         boot = unnormalize(agent, state, jax.lax.stop_gradient(bootstrap(params)))
         y_raw = tr.r + agent.gamma * tr.cont * boot
