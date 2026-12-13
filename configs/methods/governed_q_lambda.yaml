@@ -1,0 +1,52 @@
+# EXPERIMENTAL, NOT RECOMMENDED: Stream Q(lambda) (2026 recipe) with the drift-direction
+# contraction governor (docs/unified_framework.md, section 2.8).  When a slow Rayleigh
+# quotient of the linearised TD operator along the parameter drift (q_s) falls below
+# tau times the residual-gradient one (q_ref), Baird's residual-gradient direction is
+# mixed into the applied update.  The design review did not fund this as a method; it is
+# here so the negative toy evidence can be re-tested on deep agents.  The supported part
+# is the logging alone: `--set agent.contraction_log=true` on any stream_q / stream_ac
+# preset (this preset with `agent.governor=false agent.contraction_log=true` is
+# stream_q_2026 with logging).  Everything except the last three keys of `common` is
+# stream_q_2026.
+agent: stream_q
+source: "stream_q_2026 + idea crossover-2 (drift-direction contraction governor); toy defaults tau 0.5, b_u 0.99, b_q 0.99"
+common:
+  act_first: true
+  trace_cut: after
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: streaming_v3
+  optimizer_kwargs: {lr: 3.0e-4, outer: {beta: 0.99995}}
+  init: sparse_2026
+  sparsity: 0.95
+  layer_norm: true
+  activation: leaky_relu
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  exploration_fraction: 0.2
+  normalize_obs: true
+  reward_scaling: "2026"
+  bootstrap_on_truncation: true
+  governor: true            # false + contraction_log: true = logging only
+  contraction_log: true
+  governor_kwargs: {tau: 0.5, b_u: 0.99, b_q: 0.99, metric: applied}
+suites:
+  classic:
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  atari:
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, obs_norm_shared_axis: 0}
+    total_steps: 50000000
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000

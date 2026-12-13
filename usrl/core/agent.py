@@ -45,7 +45,7 @@ from .. import nets
 from ..config import num
 from .. import normalizers as N
 from . import signals as S
-from .operator import from_preset
+from .operator import from_preset, residual_lin
 
 
 @dataclass(frozen=True)
@@ -118,16 +118,18 @@ class Signal(NamedTuple):
     reset: Any
     rho: Any = 1.0
     aux: Any = None
+    lin: Any = None   # operator.Lin of the TD error, when the critic's operator has a MIX stage
 
 
 class Term(NamedTuple):
-    """One estimator's update: ``operator.update(grad, delta, reset, rho, extra)``."""
+    """One estimator's update: ``operator.update(grad, delta, reset, rho, extra[, lin])``."""
 
     grad: Any
     delta: Any
     reset: Any = False
     rho: Any = 1.0
     extra: Any = None
+    lin: Any = None
 
 
 class Agent:
@@ -142,6 +144,11 @@ class Agent:
       ``optimizer_kwargs``; ``<name>_optimizer`` / ``<name>_optimizer_kwargs`` set them
       for one estimator (``pi``, ``v``, ``q``).  ``gamma`` and ``lamda`` are filled in.
     * ``reward_center_eta`` / ``popart_beta``: value map (see core/signals.py).
+    * ``contraction_log`` (bool, default False; ``stream_q`` and ``stream_ac`` critics): log
+      the drift-direction contraction diagnostics ``<critic>_drift_*`` without changing
+      training.  ``governor`` (bool, default False) additionally applies the EXPERIMENTAL
+      residual-gradient mixing; ``governor_kwargs``: ``tau``, ``b_u``, ``b_q``, ``metric``
+      (``drift_rayleigh`` in core/operator.py; docs/unified_framework.md §2.8).
 
     Preprocessing config keys (all optional):
 
@@ -206,9 +213,30 @@ class Agent:
         defaults = {"gamma": self.gamma, "lamda": num(c.get("lamda", 0.8))}
         return from_preset(c.get(f"{name}_optimizer", c.get("optimizer", default)), defaults=defaults, **kw)
 
+    contraction: bool = False   # set by ``mix_kwargs``: the critic's operator has a MIX stage
+
+    def mix_kwargs(self) -> dict:
+        """``make_op`` arguments for the critic when ``contraction_log`` or ``governor`` is
+        set (nothing otherwise, so the operator is then built exactly as before)."""
+        c = self.cfg
+        log, gov = bool(c.get("contraction_log", False)), bool(c.get("governor", False))
+        if not (log or gov):
+            return {}
+        if S.popart_enabled(self):
+            raise ValueError("contraction_log / governor do not support PopArt (the value map rewrites the head)")
+        self.contraction = True
+        return {"mix": {"kind": "drift_rayleigh", **dict(c.get("governor_kwargs") or {}), "active": gov}}
+
+    def td_lin(self, params, tr, predict, bootstrap):
+        """``Lin`` of δ: the residual f(s,a) − γ·c·B[f](s′) as a function of the parameters."""
+        return residual_lin(lambda p: predict(p) - self.gamma * tr.cont * bootstrap(p), params)
+
     def init_learner(self, key) -> dict:
         if self.gradient_barrier is not None and self.gradient_barrier not in self.ops:
             raise ValueError(f"gradient_barrier must name a configured update operator: {list(self.ops)}")
+        if (self.cfg.get("contraction_log") or self.cfg.get("governor")) and not self.contraction:
+            raise ValueError(f"contraction_log / governor are not supported by agent {self.registry_name!r} "
+                             "(only stream_q and stream_ac critics that step through the update operator)")
         names = list(self.nets)
         scheme = self.cfg.get("init", "sparse_2026")
         if scheme == "orthogonal":
@@ -275,9 +303,11 @@ class Agent:
         for name, t in terms.items():
             # A static, per-estimator XLA fusion boundary inside the compiled update.
             grad = jax.lax.optimization_barrier(t.grad) if name == self.gradient_barrier else t.grad
-            params, opt, i = self.ops[name].update(state[name + "_opt"], state[name], grad, t.delta, t.reset, t.rho, t.extra)
+            kw = {} if t.lin is None else {"lin": t.lin}
+            params, opt, i = self.ops[name].update(state[name + "_opt"], state[name], grad, t.delta, t.reset, t.rho, t.extra, **kw)
             state = dict(state, **{name: params, name + "_opt": opt})
-            info[name + "_step_size"], info[name + "_trace_l1"] = i["step_size"], i["trace_l1"]
+            for k, v in i.items():   # step_size, trace_l1 (+ drift_* with a MIX stage)
+                info[name + "_" + k] = v
         return state, info
 
     # ---- preprocessing (the experience row) ---------------------------------------

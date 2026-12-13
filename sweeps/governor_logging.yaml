@@ -1,0 +1,27 @@
+# Stage 0 of the drift-direction contraction idea: LOGGING ONLY, no change to training.
+# Question: do the logged quotients (diagnostics.csv columns q_drift_qs, q_drift_qr,
+# q_drift_qrp, q_drift_gate, q_drift_phi) separate healthy runs from diverging ones?
+#   healthy:    stream_q_2026 at its tuned step (lr 3e-4), q_lambda_classic at 1e-4
+#   stressed:   stream_q_2026 at 10x and 100x its step; q_lambda_classic at 30x and 300x
+#               (the "stream barrier" baseline without LayerNorm/normalization, expected
+#               to diverge; status.json records the step of the first non-finite state)
+# Dead if q_drift_qs / q_drift_qrp stays above tau = 0.5 in the runs that blow up, or sits
+# below it on more than about 5% of steps in the healthy ones (mean of q_drift_gate).
+# The grid is shared by both methods, so each sees all four step sizes.
+# For the state-value critic add `stream_ac_2026` with `agent.v_optimizer_kwargs.lr` on
+# the command line (columns v_drift_*).  Not run yet.
+# diagnostics.csv holds interval means, and once a seed's state is non-finite its gate reads
+# 0 and its quotients NaN, so the interval is kept short; status.json has the step at which
+# each seed diverged, and only rows before it say anything about the detector.
+name: governor_logging
+methods: [stream_q_2026, q_lambda_classic]
+envs: configs/suites/gpu_minatar.yaml
+seeds: 0-4
+seeds_per_job: 5
+total_steps: 2000000
+log_interval: 1000
+overrides: ["agent.contraction_log=true"]
+grid:
+  agent.optimizer_kwargs.lr: [1.0e-4, 3.0e-4, 3.0e-3, 3.0e-2]
+out: results/governor_logging
+slurm: {time: "24:00:00", cpus_per_task: 4, mem: 8G, setup: ["source .venv/bin/activate"]}

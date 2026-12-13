@@ -51,7 +51,7 @@ class StreamAC(Agent):
             raise ValueError(f"unknown entropy mode {self.entropy_mode!r}")
         heads = [spec.n_actions] if self.discrete else [spec.action_dim, spec.action_dim]
         self.add("pi", self.make_net(heads), self.make_op("pi"))
-        self.add("v", self.make_net([1]), self.make_op("v"))
+        self.add("v", self.make_net([1]), self.make_op("v", **self.mix_kwargs()))
 
     def init_extra(self, state):
         if self.entropy_mode == "ema":
@@ -94,7 +94,10 @@ class StreamAC(Agent):
     def signal(self, state, tr, a2, key):
         state, delta, value, grad = S.td_error(
             self, state, "v", tr, lambda p: self.predict(p, tr), lambda p: self.bootstrap(p, tr))
-        return state, Signal(delta, value, tr.done, 1.0, grad)
+        lin = None
+        if self.contraction:
+            lin = self.td_lin(state["v"], tr, lambda p: self.predict(p, tr), lambda p: self.bootstrap(p, tr))
+        return state, Signal(delta, value, tr.done, 1.0, grad, lin)
 
     # ---- 2 terms -----------------------------------------------------------------
     def terms(self, state, tr, sig, key):
@@ -117,5 +120,5 @@ class StreamAC(Agent):
             ema = tmap(lambda m, g: self.entropy_beta * m + (1.0 - self.entropy_beta) * g, state["ent_ema"], g_ent)
             state = dict(state, ent_ema=ema)
             extra = tmap(lambda m: self.entropy_coeff * m, ema)
-        terms = {"pi": Term(g_pi, delta, sig.reset, 1.0, extra), "v": Term(sig.aux, delta, sig.reset)}
+        terms = {"pi": Term(g_pi, delta, sig.reset, 1.0, extra), "v": Term(sig.aux, delta, sig.reset, lin=sig.lin)}
         return state, terms, {"entropy": ent.astype(jnp.float32)}

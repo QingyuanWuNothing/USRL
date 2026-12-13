@@ -197,6 +197,7 @@ Rows use the exact preset names accepted by `usrl-run --method`. ✔ means the p
 | `diff_stream_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `diff_stream_q` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `dqn1` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `governed_q_lambda` (experimental) | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `iac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `intentional_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `intentional_q` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
@@ -257,6 +258,13 @@ each preset's header comment.
 | `diff_stream_q`, `diff_stream_ac` | **Differential Stream Q(λ)/AC(λ)**: reward centering for episodic tasks, learned bias b with terminal uncentered value 0 (`reward_center_eta`, any stream_q/stream_ac preset) | arXiv 2605.04368 (no code) |
 | `popart_stream_q`, `popart_stream_ac` | **PopArt Stream Q(λ)/AC(λ)**: the Differential paper's baseline; PopArt-normalized Q/V head (output-preserving rescale of the head and its trace), no reward scaling, β = 3e-4 inferred (`popart_beta`, any stream_q/stream_ac preset) | arXiv 2605.04368 Sec. 5 (no details; standard PopArt) |
 
+Diagnostics and experimental arms (not published methods):
+
+| Preset / key | What it is | Status |
+|---|---|---|
+| `agent.contraction_log=true` (any `stream_q` / `stream_ac` preset) | **Drift-direction contraction diagnostic**: Rayleigh quotients q_s, q_r of the linearised TD operator along the EMA of the parameter drift, from one or two JVPs per step; logged as `<critic>_drift_*` in `diagnostics.csv`; training is bit-identical with it on or off | supported; `sweeps/governor_logging.yaml` (not yet run) |
+| `governed_q_lambda` (`agent.governor=true`) | **Contraction governor**: `stream_q_2026` that mixes Baird's residual-gradient direction into the update while q_s < τ·q_ref | **experimental, not recommended by the design review.** Toy evidence against it: on convergent off-policy linear problems the gate fires on 66–91% of steps and moves the solution away from the TD fixed point; on Baird's counterexample it diverges with a short drift window (b_u 0.9) and lets the weights grow 15–39× before it takes hold; with traces it fires on up to 21% of steps on a healthy on-policy problem. See [docs/unified_framework.md §2.8](docs/unified_framework.md) |
+
 Suite blocks marked "not in the paper" use generic, untuned settings.
 
 A suite in a preset may set per-task values under `envs: {<env_id>: {agent: ...}}`
@@ -296,7 +304,7 @@ tests/             components vs. NumPy ports of the official code; agent semant
                    `pytest -m smoke` runs every preset on every suite it supports
 ```
 
-28 of the 33 presets are configurations of five agent classes; a preset reads as a list
+29 of the 34 presets are configurations of five agent classes; a preset reads as a list
 of the framework's choices:
 
 | Preset | Agent | What distinguishes it in the YAML |
@@ -310,6 +318,7 @@ of the framework's choices:
 | `stream_ac_*`, `iac`, `ac_lambda_classic`, `intentional_ac`, `ac_lambda_fsd` | `stream_ac` | operators; `entropy: trace/ema` |
 | `stream_rac_2026`, `avg`, `s2ac`, `sdac` | `stream_rac`, `avg`, `s2ac` | policy parameterization, operators |
 | `qrc_lambda`, `qrc_lambda_fsd`, `arc_lambda_fsd` | `stream_qrc`, `stream_arc` | gradient-TD critic step |
+| `governed_q_lambda` (experimental) | `stream_q` | `governor: true` (+ `contraction_log`, `governor_kwargs`): the operator's MIX stage |
 
 `dqn1` with a 10k buffer reaches ≈365 on CartPole in 60k steps.
 
@@ -366,6 +375,9 @@ def my_bound(kappa: float = 2.0):
 ```
 
 Use it with `optimizer_kwargs: {glob: {kind: my_bound}}` in any preset, for any estimator.
+A rule that needs the gradient of the bootstrap target (the linearisation of δ) goes in the
+`MIX` registry instead: the stage receives `ctx["lin"]`, with `lin.jvp(v)` = ⟨∇f(s,a) − γc∇B[f](s′), v⟩
+and `lin.grad()`; `drift_rayleigh` (the contraction diagnostic) is the example.
 
 **3. A new Bellman operator: one function in `core/signals.py`.**
 

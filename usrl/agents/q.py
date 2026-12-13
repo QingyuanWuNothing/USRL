@@ -44,7 +44,7 @@ class StreamQ(Agent):
         if self.backup not in S.BACKUPS or self.trace_cut not in ("after", "before", "none"):
             raise ValueError(f"unknown backup {self.backup!r} or trace_cut {self.trace_cut!r}")
         self.carry_action_across_reset = bool(cfg.get("carry_action", False))
-        self.add("q", self.make_net(self.q_heads()), self.make_op("q"))
+        self.add("q", self.make_net(self.q_heads()), self.make_op("q", **self.mix_kwargs()))
         self.eps_start = num(cfg.get("epsilon_start", 1.0))
         self.eps_end = num(cfg.get("epsilon_end", 0.01))
         self.eps_duration = num(cfg.get("exploration_fraction", 0.2)) * num(cfg["total_steps"])
@@ -101,11 +101,14 @@ class StreamQ(Agent):
             reset = jnp.logical_or(tr.done, cut)
         elif self.trace_cut == "before":
             rho = 1.0 - cut.astype(self.dtype)
-        return state, Signal(delta, value, reset, rho, grad)
+        lin = None
+        if self.contraction:
+            lin = self.td_lin(state["q"], tr, lambda p: self.predict(p, tr), lambda p: self.bootstrap(p, tr, a2, eps))
+        return state, Signal(delta, value, reset, rho, grad, lin)
 
     # ---- 2 terms ---------------------------------------------------------------
     def terms(self, state, tr, sig, key):
-        return state, {"q": Term(sig.aux, sig.delta, sig.reset, sig.rho)}, {}
+        return state, {"q": Term(sig.aux, sig.delta, sig.reset, sig.rho, lin=sig.lin)}, {}
 
 
 def c51_project(next_probs, r, discount, atoms, v_min, v_max):
@@ -134,6 +137,8 @@ class StreamC51(StreamQ):
         self.n_atoms = int(cfg.get("n_atoms", 200))
         self.v_min, self.v_max = num(cfg.get("v_min", -10.0)), num(cfg.get("v_max", 10.0))
         super().__init__(cfg, spec)
+        if self.contraction:
+            raise ValueError("contraction_log / governor need a scalar TD error; stream_c51 has none")
         self.atoms = jnp.linspace(self.v_min, self.v_max, self.n_atoms, dtype=self.dtype)
 
     def q_heads(self):

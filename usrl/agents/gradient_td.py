@@ -64,6 +64,8 @@ class GTDCritic:
     def __init__(self, cfg, spec):
         super().__init__(cfg, spec)
         c = self.critic
+        if self.contraction:
+            raise ValueError("contraction_log / governor are not supported by the gradient-TD critics")
         self.add("h", self.nets[c])
         del self.ops[c]
         self.step_rule = cfg.get("step_rule", "sgd")

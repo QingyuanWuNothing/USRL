@@ -223,3 +223,116 @@ What sits outside, and why:
 Equivalence was checked when the code was restructured: every preset reproduced the
 previous implementation's action sequence on a fixed transition stream (exactly for
 discrete actions, to within 1e-3 for continuous ones).
+
+### 2.8 Drift-direction contraction: a supported diagnostic and an experimental governor
+
+**Status.** The *logging* is the supported part. The *governor* built on it is an opt-in
+experimental arm: the design review did not recommend it as a method, and the toy evidence
+below is against it as a controller. It is in the code so that this negative result can be
+re-tested on deep agents, not because it is expected to help.
+
+**What is measured.** To first order δ(θ + e) = δ(θ) − ⟨d, e⟩ with
+d = ∇f(s,a) − γ·c·∇B[f](s′), so the expected update answers a displacement e with −A e,
+A = E[w dᵀ], where w is the direction the operator applies (z, or z ⊘ D with an outer scale).
+The MIX stage `drift_rayleigh` of the update operator keeps ū, an EMA (rate 1 − `b_u`) of
+the applied parameter change θ_new − θ_old, and with v = ū/‖ū‖ computes each step
+
+    a = ⟨w, v⟩        c = ⟨d, v⟩        c_P = ⟨d, P ⊙ v⟩
+    q_s  ← EMA(a·c)       quotient of A along the drift (negative: the update expands along it)
+    q_r  ← EMA(c²)        the same for the Euclidean residual-gradient operator E[d dᵀ]
+    q_rP ← EMA(c·c_P)     the same for the residual-gradient direction as the operator would apply it
+    gate = q_s < τ·q_ref,    φ = clip((τ·q_ref − q_s)/(q_ref − q_s), 0, 1) if gate and q_ref > q_s else 0
+
+c and c_P are forward-mode JVPs of θ ↦ f(s,a) − γ·c·B[f](s′) (no backward pass at s′; the
+second JVP is skipped when P = 1). P is the per-weight scale of the applied direction
+(inner scale, 1/D, or both); D is previewed from the unmixed update. The EMAs (rate
+1 − `b_q`) start at 0 and are not bias-corrected, which does not affect the gate.
+
+**Using the diagnostic.** `--set agent.contraction_log=true` on any `stream_q` or `stream_ac`
+preset whose critic steps through the update operator (not C51, not the gradient-TD critics,
+not PopArt; those raise). Parameters, actions and all existing diagnostics are bit-identical
+with the key on or off (`tests/test_governor.py`); with the key absent the operator is built
+exactly as before. Cost: one or two JVPs per step and one extra pytree. New
+`diagnostics.csv` columns (interval means; `<c>` is `q` or `v`):
+
+| Column | Meaning |
+|---|---|
+| `<c>_drift_qs`, `<c>_drift_qr`, `<c>_drift_qrp` | the slow averages q_s, q_r, q_rP |
+| `<c>_drift_qs_inst`, `<c>_drift_qr_inst` | this step's a·c and c² |
+| `<c>_drift_gate` | 1 where q_s < τ·q_ref: the fraction of steps on which the governor would act |
+| `<c>_drift_phi` | the mixing coefficient the governor would use (does use, when it is on) |
+| `<c>_drift_norm` | ‖ū‖ |
+
+`governor_kwargs: {tau: 0.5, b_u: 0.99, b_q: 0.99, metric: applied}` sets the constants;
+`metric: euclid` gates on q_r instead of q_rP. `sweeps/governor_logging.yaml` is the
+stage-0 experiment (healthy and deliberately unstable runs, logging only); it has not been run.
+
+**The governor** (`agent.governor=true`, preset `governed_q_lambda` = `stream_q_2026` plus
+the governor). The raw update becomes δ̃·((1 − φ)·z + φ·P_in ⊙ d), which is passed through
+the outer scale, momentum and global stages unchanged, so the residual part gets the same
+P = P_in/D as the trace part. d costs one backward pass at s′ under `lax.cond(φ > 0)`; a
+vmapped run evaluates both branches, so the saving exists only for a single seed. Known
+defects, stated here because the review raised them and the code does not fix them:
+
+- *Trace inconsistency.* z is a λ-trace of past semi-gradients, d is this transition's
+  residual direction only. For λ > 0 the mixed direction is neither TD(λ) nor a
+  residual-gradient method with traces, and φ = 1 discards the trace from the applied step
+  while the trace keeps accumulating. The gate statistic a·c uses the traced z, so it is not
+  a sample of a fixed matrix either. The residual term enters inside the operator, not
+  through `extra`, because it must be scaled by the transformed δ̃ and (1 − φ) must scale
+  the traced term.
+- *Double sampling.* With stochastic transitions the residual part is biased; it moves the
+  fixed point whenever φ > 0.
+- *Symmetric part only, one direction.* q_s is a quotient of the symmetric part of A along
+  one direction. Stability is decided by the eigenvalues of A, so q_s < 0 does not imply
+  divergence, and a second unstable mode is seen only once it dominates the drift.
+- Momentum and the global scalar are ignored by the quotients; with the max backup d is
+  discontinuous at argmax switches; ū mixes learning, noise and LayerNorm gauge directions.
+
+Deviations from the proposal, each because the proposal was wrong or silent: (1) the gate
+uses q_rP by default, because with a per-weight scale the proposal's claim that the mixed
+operator's quotient is τ·q_r is false (it compares a P-scaled quantity with an unscaled
+one); q_rP can be negative, and then φ = 0; (2) the outer scale D needed for w is previewed
+from the unmixed update, since the real D depends on φ; (3) OBGD-type global bounds are
+computed on the mixed direction, the one that is applied; (4) v is normalised before the
+JVP instead of dividing by ⟨ū, ū⟩ + tiny, which underflows in float32.
+
+**Evidence** (`tests/test_governor.py`, the real operator in float64; numbers below are from
+`USRL_GOVERNOR_LONG=1 pytest -s tests/test_governor.py`: 300k steps, 10 seeds, τ 0.5,
+b_u = b_q = 0.99 unless stated; the default test run uses 100k steps and 3 seeds).
+
+- *Baird's counterexample* (7-state star, uniform sampling, γ 0.99, TD(0)). Semi-gradient TD
+  exceeds |w| = 1e6 on 10/10 seeds, at steps 4215–4360 (α 0.01) and 420–465 (α 0.1). Forced
+  residual gradient (φ = 1) never exceeds the initial max|w| = 10. Logging only: the gate is
+  open on 98–100% of the first 3000 steps, so here the diagnostic does see the divergence.
+  The governor stays below 1e6 in 18 of 20 settings (α ∈ {0.01, 0.1} × ten (τ, b_u, b_q)),
+  including τ = 0.1, which the proposal reported as failing; but b_u = 0.9 diverges on 10/10
+  seeds at both step sizes, and wherever it holds, max|w| first grows from 10 to 150–390
+  (τ = 1: 160–210). At α 0.01 the values are still not at zero after 300k steps in several
+  settings (final max|v| up to 0.2; with τ = 1 up to 250).
+- *Convergent off-policy problems* (four random 8-state, 4-feature problems on which
+  expected TD(0) converges but the symmetric part of A is indefinite; γ 0.95, α 0.005). The
+  gate fires on 70%, 91%, 66% and 83% of steps although nothing is diverging. Acting on it
+  moves the solution away from the TD fixed point: median relative distance 0.040, 0.812,
+  0.050, 0.189 with the governor against 0.018, 0.057, 0.017, 0.010 for plain TD(0). This
+  confirms the review's objection (it measured 99.8% on one such problem).
+- *Healthy on-policy problems* (four random 10-state MRPs, γ 0.9, noisy rewards). TD(0): the
+  gate fires on at most 0.01% of steps and the solution is unchanged. TD(0.8): 0.06%, 0.02%,
+  20.9% and 11.8% of steps; on the two problems where it fires the mean φ is below 0.01 and
+  the averaged solution moves by about 1%. The claim that the gate stays shut on-policy
+  therefore does not hold with traces.
+- *Deep agents: one preliminary look only* (CartPole, 4 seeds, CPU). Logging only, 40k
+  steps: healthy `stream_q_2026` has the gate open on 36% of the first 10k steps and 84–97%
+  afterwards (would-be φ ≈ 0.2); `stream_ac_2026`'s critic 9–29%. `q_lambda_classic` at step
+  size 1e-2 goes non-finite after 150–700 steps; over the 50-step intervals before that the
+  gate was open on 6%, 13%, 52% and 73% of steps (one value per seed), and at 1e-3, where it
+  stays finite, on 1–5%. So on this one task the gate is open most of the time in the
+  healthy deep run and does not reliably open before the diverging ones blow up, which
+  is the outcome the proposal's own falsifier calls dead; four seeds of one task are far too
+  little to settle the stage-0 question. `governed_q_lambda` ran without non-finite values
+  and reached a mean return of 485 over the last 10k of 40k steps against 655 for
+  `stream_q_2026` (not a performance comparison).
+
+Reading the columns of a run that diverges: once a seed's state is non-finite its gate reads
+0 and its quotients NaN, and the CSV holds interval means, so use a short `--log-interval`
+(the sweep sets `log_interval: 1000`) and only the rows before the step in `status.json`.
