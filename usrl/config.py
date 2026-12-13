@@ -159,21 +159,48 @@ _LANE_OPERATOR_PATHS = {
 }
 
 
+def _check_lane_path(path: tuple, resolved: dict, problem: str):
+    settings = _LANE_SETTINGS
+    if resolved["agent_name"] in {"dqn", "ppo", "sac", "random"}:
+        settings = {"gamma", "obs_clip", "reward_clip"}
+    section, *keys = path
+    scalar = len(keys) == 1 and keys[0] in settings
+    operator = len(keys) >= 2 and (keys[0] == "optimizer_kwargs" or keys[0].endswith("_optimizer_kwargs"))
+    if section != "agent" or not (scalar or (operator and tuple(keys[1:]) in _LANE_OPERATOR_PATHS)):
+        raise ValueError(f"{'.'.join(path)} {problem}")
+    if keys == ["popart_beta"] and resolved["agent"]["popart_beta"] < 0:
+        raise ValueError(f"negative popart_beta disables PopArt, so it {problem}")
+
+
 def agent_variants(resolved: list[dict]):
     """Return traceable agent paths and lane values for both the runner and the sweep."""
     paths, table = split_variants(resolved)
-    settings = _LANE_SETTINGS
-    if resolved[0]["agent_name"] in {"dqn", "ppo", "sac", "random"}:
-        settings = {"gamma", "obs_clip", "reward_clip"}
     for path in paths:
-        section, *keys = path
-        scalar = len(keys) == 1 and keys[0] in settings
-        operator = len(keys) >= 2 and (keys[0] == "optimizer_kwargs" or keys[0].endswith("_optimizer_kwargs"))
-        if section != "agent" or not (scalar or (operator and tuple(keys[1:]) in _LANE_OPERATOR_PATHS)):
-            raise ValueError(f"{'.'.join(path)} cannot vary inside one job; run these configurations separately")
-        if keys == ["popart_beta"] and resolved[0]["agent"]["popart_beta"] < 0:
-            raise ValueError("negative popart_beta disables PopArt and cannot vary inside one job")
+        _check_lane_path(path, resolved[0], "cannot vary inside one job; run these configurations separately")
     return [path[1:] for path in paths], table
+
+
+def runtime_inputs(keys: list[str], resolved: list[dict], strict: bool = True):
+    """Agent paths and per-configuration values of the settings named by ``keys`` (such as
+    ``agent.lamda``) that are to be inputs of the compiled program instead of constants in
+    it.  A setting that is absent, zero, or not usable as an input raises ``ValueError``,
+    or is left out when ``strict`` is false."""
+    paths, table = [], [[] for _ in resolved]
+    for key in keys:
+        path = tuple(key.split("."))
+        try:
+            values = [_leaves(r).get(path) for r in resolved]
+            if any(isinstance(v, bool) or not isinstance(v, (int, float)) or v == 0 for v in values):
+                raise ValueError(f"{key} = {values} cannot be a program input: it must be a nonzero number")
+            _check_lane_path(path, resolved[0], "cannot be a program input")
+        except ValueError:
+            if strict:
+                raise
+            continue
+        paths.append(path[1:])
+        for row, v in zip(table, values):
+            row.append(float(v))
+    return paths, table
 
 
 def with_values(cfg: dict, paths: list[tuple], values) -> dict:

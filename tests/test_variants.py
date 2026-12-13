@@ -125,3 +125,27 @@ def test_batch_replaces_checkpoints_in_all_directories(tmp_path, gpu):
     reference = train(run_name="reference")
     for filename in ("episodes.csv", "diagnostics.csv"):
         assert (dirs[1] / filename).read_bytes() == (reference / filename).read_bytes()
+
+
+def test_runtime_inputs_selects_usable_settings():
+    from usrl.config import runtime_inputs
+    resolved = resolve_run("stream_q_2026", "CartPole-v1", None, ["agent.lamda=0.5"])[3]
+    paths, table = runtime_inputs(["agent.lamda", "agent.optimizer_kwargs.lr"], [resolved])
+    assert paths == [("lamda",), ("optimizer_kwargs", "lr")]
+    assert table == [[0.5, resolved["agent"]["optimizer_kwargs"]["lr"]]]
+    for key in ("agent.hidden", "agent.no_such_setting", "env.max_episode_steps"):
+        with pytest.raises(ValueError):
+            runtime_inputs([key], [resolved])
+        assert runtime_inputs([key, "agent.lamda"], [resolved], strict=False)[0] == [("lamda",)]
+    zero = resolve_run("stream_q_2026", "CartPole-v1", None, ["agent.lamda=0.0"])[3]
+    with pytest.raises(ValueError, match="nonzero"):   # 0 can switch a feature off
+        runtime_inputs(["agent.lamda"], [zero])
+
+
+def test_sweep_passes_swept_settings_as_runtime_inputs():
+    sweep = {"methods": ["stream_q_2026"], "envs": ["CartPole-v1"], "seeds": "0-1",
+             "grid": {"agent.lamda": [0.5, 0.8], "agent.hidden": [[32, 32], [64, 64]]}}
+    jobs = expand(sweep)
+    assert all("--runtime-settings" not in job_command(sweep, j) for j in jobs)   # off by default
+    commands = [job_command(dict(sweep, runtime_hyperparameters=True), j) for j in jobs]
+    assert all("--runtime-settings agent.lamda " in c + " " for c in commands)   # the network size stays a constant

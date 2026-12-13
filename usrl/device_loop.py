@@ -6,14 +6,16 @@ from .envs.envpool_atari import EnvPoolAtari
 
 
 def kernels(agent, env, variants=None):
-    """``variants = (build, table)`` runs several hyperparameter settings in one program:
+    """``variants = (build, table)`` makes hyperparameters inputs of the compiled program:
     ``table[lane]`` holds that lane's values and ``build(row)`` returns its agent.  The
     agents must differ only in those values (``agent`` supplies everything structural)."""
     hybrid = isinstance(env, EnvPoolAtari)
     build, table = variants or ((lambda row: agent), None)
 
+    values = [table]   # the per-lane values in use: an input of the compiled functions below
+
     def rows(lanes):   # one row of hyperparameters per lane (empty rows without variants)
-        return jnp.zeros((lanes, 0)) if table is None else table
+        return jnp.zeros((lanes, 0)) if table is None else values[0]
 
     def initialize_lane(seed, initial_obs, row):
         agent = build(row)
@@ -97,4 +99,17 @@ def kernels(agent, env, variants=None):
         leaves = [x for x in jax.tree_util.tree_leaves(state) if jnp.issubdtype(x.dtype, jnp.floating)]
         return jnp.all(jnp.stack([jnp.isfinite(x).all() for x in leaves])) if leaves else jnp.array(True)
 
-    return initialize, jax.jit(block, static_argnums=(2,)), jax.jit(jax.vmap(finite))
+    if table is None:
+        return initialize, jax.jit(block, static_argnums=(2,)), jax.jit(jax.vmap(finite))
+
+    def block_with(carry, start, length, lane_values):
+        # The values are an argument, not a constant of the program, so configurations
+        # that differ only in them compile to the same program (and share its cache entry).
+        values[0] = lane_values
+        try:
+            return block(carry, start, length)
+        finally:
+            values[0] = table
+
+    compiled = jax.jit(block_with, static_argnums=(2,))
+    return initialize, lambda carry, start, length: compiled(carry, start, length, table), jax.jit(jax.vmap(finite))
