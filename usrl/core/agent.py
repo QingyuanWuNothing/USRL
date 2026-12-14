@@ -145,10 +145,9 @@ class Agent:
       for one estimator (``pi``, ``v``, ``q``).  ``gamma`` and ``lamda`` are filled in.
     * ``reward_center_eta`` / ``popart_beta``: value map (see core/signals.py).
     * ``contraction_log`` (bool, default False; ``stream_q`` and ``stream_ac`` critics): log
-      the drift-direction contraction diagnostics ``<critic>_drift_*`` without changing
-      training.  ``governor`` (bool, default False) additionally applies the EXPERIMENTAL
-      residual-gradient mixing; ``governor_kwargs``: ``tau``, ``b_u``, ``b_q``, ``metric``
-      (``drift_rayleigh`` in core/operator.py; docs/unified_framework.md §2.8).
+      the drift-expansion diagnostics ``<critic>_drift_*`` without changing training;
+      ``contraction_kwargs``: ``b_u``, ``b_q`` (``drift_rayleigh`` in core/operator.py;
+      docs/unified_framework.md §2.8).  The former ``governor`` keys raise.
 
     Preprocessing config keys (all optional):
 
@@ -216,16 +215,19 @@ class Agent:
     contraction: bool = False   # set by ``mix_kwargs``: the critic's operator has a MIX stage
 
     def mix_kwargs(self) -> dict:
-        """``make_op`` arguments for the critic when ``contraction_log`` or ``governor`` is
-        set (nothing otherwise, so the operator is then built exactly as before)."""
+        """``make_op`` arguments for the critic when ``contraction_log`` is set (nothing
+        otherwise, so the operator is then built exactly as before)."""
         c = self.cfg
-        log, gov = bool(c.get("contraction_log", False)), bool(c.get("governor", False))
-        if not (log or gov):
+        if c.get("governor") or c.get("governor_kwargs"):
+            raise ValueError("agent.governor / agent.governor_kwargs were removed: the contraction governor was "
+                             "closed after its screen (docs/unified_framework.md §2.8).  The logging-only "
+                             "diagnostic is agent.contraction_log=true with agent.contraction_kwargs {b_u, b_q}")
+        if not bool(c.get("contraction_log", False)):
             return {}
         if S.popart_enabled(self):
-            raise ValueError("contraction_log / governor do not support PopArt (the value map rewrites the head)")
+            raise ValueError("contraction_log does not support PopArt (the value map rewrites the head)")
         self.contraction = True
-        return {"mix": {"kind": "drift_rayleigh", **dict(c.get("governor_kwargs") or {}), "active": gov}}
+        return {"mix": {"kind": "drift_rayleigh", **dict(c.get("contraction_kwargs") or {})}}
 
     def td_lin(self, params, tr, predict, bootstrap):
         """``Lin`` of δ: the residual f(s,a) − γ·c·B[f](s′) as a function of the parameters."""
@@ -234,8 +236,10 @@ class Agent:
     def init_learner(self, key) -> dict:
         if self.gradient_barrier is not None and self.gradient_barrier not in self.ops:
             raise ValueError(f"gradient_barrier must name a configured update operator: {list(self.ops)}")
-        if (self.cfg.get("contraction_log") or self.cfg.get("governor")) and not self.contraction:
-            raise ValueError(f"contraction_log / governor are not supported by agent {self.registry_name!r} "
+        if self.cfg.get("governor") or self.cfg.get("governor_kwargs"):
+            self.mix_kwargs()   # raises: the governor keys were removed
+        if self.cfg.get("contraction_log") and not self.contraction:
+            raise ValueError(f"contraction_log is not supported by agent {self.registry_name!r} "
                              "(only stream_q and stream_ac critics that step through the update operator)")
         names = list(self.nets)
         scheme = self.cfg.get("init", "sparse_2026")

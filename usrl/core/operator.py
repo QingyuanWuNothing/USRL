@@ -22,8 +22,8 @@ scale or None), ``t`` (step count, from 1), ``gl`` (γλ), ``lr``.
 
 One optional stage sits between the trace and the raw update: MIX (off unless ``mix`` is
 given, and then the estimator must pass ``lin``, the linearisation of its TD error).  Its
-only entry, ``drift_rayleigh``, is the drift-direction contraction diagnostic and the
-EXPERIMENTAL governor built on it; see its docstring and docs/unified_framework.md §2.8.
+only entry, ``drift_rayleigh``, is a logging-only diagnostic (the drift-expansion flag); it
+reads the step and never changes it.  See its docstring and docs/unified_framework.md §2.8.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ INNER: dict[str, Callable] = {}    # per-weight scale applied before the trace  
 OUTER: dict[str, Callable] = {}    # per-weight divisor applied to the update   -> pytree D or None
 GLOBAL: dict[str, Callable] = {}   # one scalar multiplier for the whole update -> scalar α
 ERROR: dict[str, Callable] = {}    # transforms of the scalar signal δ          -> scalar
-MIX: dict[str, Callable] = {}      # direction mixing between trace and raw update -> MixStage
+MIX: dict[str, Callable] = {}      # read-only measurement between trace and raw update -> MixStage
 
 
 def register(table: dict, name: str):
@@ -209,65 +209,49 @@ def global_intentional(eta: float = 0.25, use_sigma: bool = True, floor: float =
 
 class Lin(NamedTuple):
     """Linearisation of a TD error δ = r + γ·c·B[f](s′) − f(s,a) at the current parameters,
-    with d = ∇f(s,a) − γ·c·∇B[f](s′) = −∇δ the residual-gradient direction:
-    ``jvp(v)`` = <d, v> (one forward-mode pass, no backward pass at s′); ``grad()`` = d."""
+    with d = ∇f(s,a) − γ·c·∇B[f](s′) = −∇δ: ``jvp(v)`` = <d, v> (one forward-mode pass, no
+    backward pass at s′)."""
 
     jvp: Callable
-    grad: Callable
 
 
 def residual_lin(residual: Callable, params) -> Lin:
     """``Lin`` for ``residual(params) = f(s,a) − γ·c·B[f](s′)``."""
-    return Lin(lambda v: jax.jvp(residual, (params,), (v,))[1], lambda: jax.grad(residual)(params))
+    return Lin(lambda v: jax.jvp(residual, (params,), (v,))[1])
 
 
 class MixStage(NamedTuple):
-    init: Callable     # params -> state
-    gate: Callable     # (state, ctx) -> (state, phi, info); ctx adds "w0", "p_app", "lin"
-    drift: Callable    # (state, old params, new params) -> state
-    active: bool       # False: logging only, the update is untouched
-    phi_force: float | None
+    init: Callable      # params -> state
+    measure: Callable   # (state, ctx) -> (state, info); ctx adds "w0" and "lin"
+    drift: Callable     # (state, old params, new params) -> state
 
 
 @register(MIX, "drift_rayleigh")
-def mix_drift_rayleigh(tau: float = 0.5, b_u: float = 0.99, b_q: float = 0.99, active: bool = False,
-                       metric: str = "applied", phi_force: float | None = None):
-    """Drift-direction contraction diagnostic, and (``active=True``) the EXPERIMENTAL
-    governor that mixes Baird's residual-gradient direction into the update.
+def mix_drift_rayleigh(b_u: float = 0.99, b_q: float = 0.99):
+    """Drift-expansion flag: a LOGGING-ONLY diagnostic.  It never changes the update.
 
     State: ``ubar`` (EMA, rate 1-``b_u``, of the applied parameter change θ_new − θ_old) and
-    three scalar EMAs (rate 1-``b_q``, started at 0, not bias-corrected).  With
-    v = ubar/‖ubar‖, w0 the direction the operator applies before mixing (z, or z ⊘ D for
-    an OUTER stage) and d = ∇f(s,a) − γ·c·∇B[f](s′)::
+    two scalar EMAs (rate 1-``b_q``, started at 0, not bias-corrected).  With
+    v = ubar/‖ubar‖, w0 the direction the operator applies (z, or z ⊘ D for an OUTER stage,
+    D previewed without advancing the stage) and d = ∇f(s,a) − γ·c·∇B[f](s′)::
 
-        a = <w0, v>      c = <d, v>  (one JVP)      c_P = <d, P ⊙ v>  (a second JVP)
-        q_s  <- EMA(a·c)       Rayleigh quotient along the drift of A = E[w0 dᵀ], the linearised TD operator
-        q_r  <- EMA(c²)        the same for the Euclidean residual-gradient operator E[d dᵀ]  (>= 0)
-        q_rP <- EMA(c·c_P)     the same for the residual-gradient direction the operator would apply, E[(P ⊙ d) dᵀ]
-        q_ref = q_rP ("applied") or q_r ("euclid")
-        gate = q_s < τ·q_ref
-        φ    = clip((τ·q_ref − q_s)/(q_ref − q_s), 0, 1) if gate and q_ref > q_s, else 0
+        a = <w0, v>      c = <d, v>  (one JVP)
+        q_s  <- EMA(a·c)     Rayleigh quotient along the drift of A = E[w0 dᵀ], the linearised TD operator
+        q_r  <- EMA(c²)      the same for the Euclidean residual-gradient operator E[d dᵀ]  (>= 0)
+        expand = 1[q_s < 0]  the expected update grows a displacement along the drift
 
-    P is the per-weight scale of the applied direction: the INNER scale, 1/D of the OUTER
-    stage (D previewed from the unmixed update), their product, or 1.  When P = 1 the two
-    metrics coincide and the second JVP is skipped.  ``metric: euclid`` is the rule as
-    proposed; it compares a P-scaled quantity with an unscaled one, so with a per-weight
-    scale the mixed operator's quotient is not τ·q_r.  ``applied`` makes
-    (1-φ)·q_s + φ·q_rP = τ·q_rP hold, at the price of a q_ref that can be negative (then φ = 0).
-
-    Active: the raw update becomes δ̃·((1-φ)·z + φ·P_inner ⊙ d); d costs one backward pass at
-    s′, taken under ``lax.cond(φ > 0)`` (a vmapped run evaluates both branches).  The trace
-    keeps the plain semi-gradient.  ``phi_force`` fixes φ (tests; 1 = residual gradient).
+    q_s < 0 is a first-order statement about the symmetric part of A along one direction:
+    it flags off-policy expansion (Baird's counterexample) but neither implies divergence
+    nor sees step-size overshoot.  The residual-gradient governor that used to act on this
+    stage was removed after its screen (docs/unified_framework.md §2.8).
     """
-    if metric not in ("applied", "euclid"):
-        raise ValueError(f"unknown metric {metric!r}")
 
     def init(params):
         zero = jnp.zeros((), _dtype(params))
-        return {"ubar": _zeros(params), "qs": zero, "qr": zero, "qrp": zero}
+        return {"ubar": _zeros(params), "qs": zero, "qr": zero}
 
-    def gate(st, ctx):
-        ubar, lin, dt = st["ubar"], ctx["lin"], st["qs"].dtype
+    def measure(st, ctx):
+        ubar, dt = st["ubar"], st["qs"].dtype
         # v = ubar/‖ubar‖, computed through the max-abs so tiny drifts do not underflow
         top = jnp.max(jnp.stack([jnp.max(jnp.abs(x)) for x in leaves(ubar)]))
         safe = jnp.where(top > 0, top, 1.0)
@@ -276,27 +260,18 @@ def mix_drift_rayleigh(tau: float = 0.5, b_u: float = 0.99, b_q: float = 0.99, a
         inv = jnp.where(top > 0, 1.0 / jnp.where(norm > 0, norm, 1.0), 0.0)
         v = tmap(lambda x: x * inv.astype(x.dtype), unit)
         a = _dot_div(ctx["w0"], v, None).astype(dt)
-        c = jnp.asarray(lin.jvp(v), dt)
-        if metric == "applied" and ctx["p_app"] is not None:
-            cp = jnp.asarray(lin.jvp(tmap(lambda p, x: p * x, ctx["p_app"], v)), dt)
-        else:
-            cp = c
+        c = jnp.asarray(ctx["lin"].jvp(v), dt)
         ema = lambda old, x: b_q * old + (1.0 - b_q) * x
-        qs, qr, qrp = ema(st["qs"], a * c), ema(st["qr"], c * c), ema(st["qrp"], c * cp)
-        ref = qrp if metric == "applied" else qr
-        fire = qs < tau * ref
-        den = ref - qs
-        phi = jnp.where(fire & (den > 0), jnp.clip((tau * ref - qs) / jnp.where(den > 0, den, 1.0), 0.0, 1.0), 0.0)
+        qs, qr = ema(st["qs"], a * c), ema(st["qr"], c * c)
         f32 = lambda x: jnp.asarray(x, jnp.float32)
-        info = {"drift_qs": f32(qs), "drift_qr": f32(qr), "drift_qrp": f32(qrp), "drift_qs_inst": f32(a * c),
-                "drift_qr_inst": f32(c * c), "drift_gate": f32(fire), "drift_phi": f32(phi),
-                "drift_norm": f32(top * norm)}
-        return dict(st, qs=qs.astype(dt), qr=qr.astype(dt), qrp=qrp.astype(dt)), phi.astype(dt), info
+        info = {"drift_qs": f32(qs), "drift_qr": f32(qr), "drift_qs_inst": f32(a * c), "drift_qr_inst": f32(c * c),
+                "drift_expand": f32(qs < 0), "drift_norm": f32(top * norm)}
+        return dict(st, qs=qs.astype(dt), qr=qr.astype(dt)), info
 
     def drift(st, old, new):
         return dict(st, ubar=tmap(lambda u, o, n: (b_u * u + (1.0 - b_u) * (n - o)).astype(u.dtype), st["ubar"], old, new))
 
-    return MixStage(init, gate, drift, bool(active), phi_force)
+    return MixStage(init, measure, drift)
 
 
 # ---------------------------------------------------------------------------- the operator
@@ -383,36 +358,19 @@ def make_operator(
         z = tmap(lambda z, g: (rho * gl) * z + g, state.z, g)
         ctx["z"] = z
 
-        # MIX (optional): measure the contraction along the drift; the governor mixes in d
-        mix_state, mix_info, w = state.mix, {}, z
+        # MIX (optional, logging only): measure the contraction along the drift
+        mix_state, mix_info = state.mix, {}
         if s_mix:
             if lin is None:
                 raise ValueError("a mix stage needs the TD error's linearisation: pass lin=residual_lin(...)")
-            w0, p_app = z, (p if s_inner else None)
-            if s_outer:   # preview D from the unmixed update; the stage's state is not advanced here
+            w0 = z
+            if s_outer:   # preview D from the update; the stage's state is not advanced here
                 _, d0 = s_outer[1](state.outer, dict(ctx, u=tmap(lambda z: d.astype(z.dtype) * z, z)))
                 w0 = tmap(lambda z, k: z / k, z, d0)
-                p_app = tmap(lambda k: 1.0 / k, d0) if p_app is None else tmap(lambda p, k: p / k, p_app, d0)
-            mix_state, phi, mix_info = s_mix.gate(state.mix, dict(ctx, w0=w0, p_app=p_app, lin=lin))
-            if s_mix.active:
-                if s_mix.phi_force is not None:
-                    phi = jnp.full_like(phi, s_mix.phi_force)
-                    mix_info = dict(mix_info, drift_phi=phi.astype(jnp.float32))
-
-                def mixed(_):
-                    r = lin.grad()
-                    if s_inner:
-                        r = tmap(lambda p, r: p * r, p, r)
-                    return tmap(lambda z, r: (1.0 - phi).astype(z.dtype) * z + phi.astype(z.dtype) * r, z, r)
-
-                if s_mix.phi_force is None:
-                    w = jax.lax.cond(phi > 0, mixed, lambda _: z, None)
-                elif s_mix.phi_force != 0:
-                    w = mixed(None)
-                ctx["z"] = w   # OUTER and GLOBAL stages bound the direction that is applied
+            mix_state, mix_info = s_mix.measure(state.mix, dict(ctx, w0=w0, lin=lin))
 
         # raw update
-        u = tmap(lambda z: d.astype(z.dtype) * z, w)
+        u = tmap(lambda z: d.astype(z.dtype) * z, z)
         if extra is not None:   # a direction that skips the trace but keeps the inner scale
             if s_inner:
                 extra = tmap(lambda p, e: p * e, p, extra)
@@ -442,9 +400,8 @@ def make_operator(
             mix_state = s_mix.drift(mix_state, old, params)
 
         keep = 1.0 - jnp.asarray(reset, jnp.float32)
-        z_full = z
         z = tmap(lambda z: z * keep.astype(z.dtype), z)
-        info = {"step_size": scale.astype(jnp.float32), "trace_l1": _l1_div(z_full, None).astype(jnp.float32), **mix_info}   # trace before the reset
+        info = {"step_size": scale.astype(jnp.float32), "trace_l1": _l1_div(ctx["z"], None).astype(jnp.float32), **mix_info}   # trace before the reset
         return params, OpState(z, m_state, t, inner_state, outer_state, glob_state, tuple(err_states), mix_state), info
 
     return Operator(init, update)

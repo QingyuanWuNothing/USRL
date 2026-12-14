@@ -30,7 +30,6 @@ A sweep file::
     device: gpu                              # cpu trains without a GPU (small-network tasks)
     num_workers: 0                           # env worker processes per job
     checkpoint_interval: 1000000
-    log_interval: null                       # steps per diagnostics.csv row (null = the runner's 10000)
     out: results
     slurm:
       time: "24:00:00"
@@ -240,8 +239,6 @@ def job_command(sweep: dict, job: dict) -> str:
         cmd += ["--total-steps", str(int(float(sweep["total_steps"])))]
     if sweep.get("checkpoint_interval"):
         cmd += ["--checkpoint-interval", str(int(float(sweep["checkpoint_interval"])))]
-    if sweep.get("log_interval"):
-        cmd += ["--log-interval", str(int(float(sweep["log_interval"])))]
     for o in job["overrides"]:
         cmd += ["--set", o]
     if sweep.get("device", "gpu") != "gpu":

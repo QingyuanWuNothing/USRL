@@ -1,0 +1,28 @@
+# Drift-expansion flag, LOGGING ONLY: no change to training (docs/unified_framework.md, section 2.8).
+# This file replaces sweeps/governor_logging.yaml, whose falsifier was stated for the removed
+# gate q_s < 0.5 * q_ref and was already failed by pilots.  The flag is q_s < 0
+# (diagnostics.csv column q_drift_expand = fraction of steps flagged per row).
+# Questions, each with what would retire the flag:
+#   1. Returns and episodes equal the same preset without the override, seed for seed.
+#      Any difference is a bug.
+#   2. Healthy runs (stream_q_2026 at lr 3e-4 and 3e-3, which did not diverge in the screen):
+#      run mean of q_drift_expand below 0.10 on every task.  Above that, the flag is noise on
+#      deep agents and should be deleted.
+#   3. q_lambda_classic at the larger steps is expected to diverge.  The flag is NOT expected
+#      to warn of that (CPU pilot: it did not); if it does rise before the step recorded in
+#      status.json, the "blind to step size" statement in section 2.8 is wrong.  Rows after a
+#      seed goes non-finite read 0 / NaN; this question needs short rows, i.e. usrl-run with
+#      --log-interval directly rather than this sweep.
+# The grid is shared by both methods.  For the state-value critic add `stream_ac_2026` with
+# `agent.v_optimizer_kwargs.lr` on the command line (columns v_drift_*).  Not run yet.
+name: drift_expand_logging
+methods: [stream_q_2026, q_lambda_classic]
+envs: configs/suites/gpu_minatar.yaml
+seeds: 0-4
+seeds_per_job: 5
+total_steps: 2000000
+overrides: ["agent.contraction_log=true"]
+grid:
+  agent.optimizer_kwargs.lr: [1.0e-4, 3.0e-4, 3.0e-3, 3.0e-2]
+out: results/drift_expand_logging
+slurm: {time: "24:00:00", cpus_per_task: 4, mem: 8G, setup: ["source .venv/bin/activate"]}

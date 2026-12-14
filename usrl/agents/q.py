@@ -138,7 +138,7 @@ class StreamC51(StreamQ):
         self.v_min, self.v_max = num(cfg.get("v_min", -10.0)), num(cfg.get("v_max", 10.0))
         super().__init__(cfg, spec)
         if self.contraction:
-            raise ValueError("contraction_log / governor need a scalar TD error; stream_c51 has none")
+            raise ValueError("contraction_log needs a scalar TD error; stream_c51 has none")
         self.atoms = jnp.linspace(self.v_min, self.v_max, self.n_atoms, dtype=self.dtype)
 
     def q_heads(self):
