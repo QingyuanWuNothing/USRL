@@ -201,8 +201,10 @@ class Rotation:
         for l in layers:
             r = norm(torso[l])
             if self.radius == "dense":
-                r = jnp.asarray(dense_radius(torso[l]), dt)
-                torso[l] = project(torso[l], r)
+                # an all-zero layer keeps radius 0, so ``step`` skips it for good
+                live = r > 0
+                r = jnp.where(live, jnp.asarray(dense_radius(torso[l]), dt), jnp.zeros((), dt))
+                torso[l] = select(live, project(torso[l], r), torso[l])
             radii.append(r.astype(dt))
         return dict(params, torso=torso), RotState(tuple(radii), tuple(jnp.zeros((), dt) for _ in layers), jnp.zeros((), jnp.int32))
 

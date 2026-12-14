@@ -400,6 +400,20 @@ def test_all_zero_layer_is_left_to_the_optimizer():
         np.testing.assert_array_equal(a, a_ref)
 
 
+@pytest.mark.parametrize("arm", ["stream_q_nap", "stream_q_servo"])
+def test_dense_radius_keeps_an_all_zero_layer_disabled(arm):
+    """``radius: dense`` must not give an all-zero layer a positive radius: its first
+    nonzero update would be scaled up to the full dense radius."""
+    kw = dict(hidden=[32, 32], sphere_kwargs={"radius": "dense"})
+    ref, a_ref, _ = _rollout("stream_q_2026", steps=100, hidden=[32, 32])
+    st0, _, _ = _rollout(arm, steps=0, **kw)
+    assert [float(r) for r in st0["q_rot"].radius] == [0.0, 0.0]
+    st, a, _ = _rollout(arm, steps=100, **kw)
+    for x, y in zip(leaves(st["q"]), leaves(ref["q"])):
+        np.testing.assert_allclose(x, y, rtol=1e-5, atol=1e-7)
+    np.testing.assert_array_equal(a, a_ref)
+
+
 # ------------------------------------------------------------------ reports (not claims)
 
 
