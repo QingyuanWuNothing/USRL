@@ -1,0 +1,61 @@
+# Stream Q(lambda), 2026 recipe at 10x its step size with norm projection (NaP) at the
+# dense-init radius.  = stream_q_nap_lr10 with sphere_kwargs.radius: dense.  STEP-SIZE
+# CONTROL of stream_q_nap_lr10, not a method: same projection, same lr, but the fixed
+# radius is that of an unsparsified init, so the rotation per step is several times
+# smaller (4.6x for the 128-unit MinAtar layer).  If stream_q_nap_lr10 loses to
+# stream_q_2026_lr10 and this arm does not, the loss is the fixed rotation rate
+# lr / R_init, not the projection.  Baseline: stream_q_2026_lr10.  Unvalidated; see
+# docs/unified_framework.md, section 2.8.
+agent: stream_q
+source: "mohmdelsayed/streaming-drl@2026: stream_q.py, stream_q_minatar.py, stream_q_atari.py (argparse defaults)"
+common:
+  act_first: true         # a' chosen before the update (2026 order)
+  trace_cut: after
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: streaming_v3
+  optimizer_kwargs: {lr: 3.0e-3, outer: {beta: 0.99995}}   # 10x the 2026 default of 3.0e-4
+  init: sparse_2026
+  sparsity: 0.95
+  layer_norm: true
+  activation: leaky_relu
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  exploration_fraction: 0.2
+  normalize_obs: true
+  reward_scaling: "2026"
+  bootstrap_on_truncation: true
+  # Per-layer rotation diagnostics (usrl/core/rotation.py): <e>_L<l>_norm, _norm_ratio, _rot,
+  # _radial in diagnostics.csv.  Logging only: parameters and actions are those of the
+  # unlogged preset, bit for bit on CPU (tests/test_rotation.py).
+  rotation_log: true
+  # Normalize-and-Project (Lyle et al. 2024, arXiv 2407.01800): after each update every
+  # LayerNorm layer (weights and bias) is rescaled to its radius.  radius: init = the layer's
+  # norm at initialization (small under the 95 percent sparse init: about 1.4 for the
+  # 128-unit MinAtar layer); radius: dense = the norm of an unsparsified init,
+  # sqrt(n_out / 3) (6.5 for that layer).  With the norm fixed, rotation per step ~ lr / radius.
+  sphere: project
+  sphere_kwargs: {transport_trace: false, radius: dense}
+suites:
+  classic:
+    envs:
+      CartPole-v1: {agent: {gradient_barrier: q}}
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  atari:
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, obs_norm_shared_axis: 0}
+    total_steps: 50000000   # 200M frames
+    x64: false   # official Atari scripts use float64; pass --set x64=true for exact dtype parity (~3x slower)
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000

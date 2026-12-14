@@ -1,8 +1,12 @@
-"""Rotation logging, norm projection (NaP) and the rotation servo (usrl/core/rotation.py).
+"""Rotation logging and norm projection (NaP) as a reference arm (usrl/core/rotation.py).
+
+The ``tangent`` and ``servo`` modes were removed after the first GPU screen (see
+docs/unified_framework.md, section 2.8); their tests went with them and
+``test_removed_modes_and_options_are_rejected`` pins the removal.
 
 Tests whose name starts with ``test_report_`` print measurements (run with ``-s``) and
-assert only that the numbers are finite: they document behaviour, they do not claim the
-method works.
+assert only that the numbers are finite: they document behaviour, they do not claim
+anything about returns.
 """
 
 import jax
@@ -14,7 +18,6 @@ from usrl import nets
 from usrl.agents import EnvSpec, make_agent
 from usrl.config import load_preset, resolve
 from usrl.core import rotation as R
-from usrl.core.operator import from_preset
 
 tmap = jax.tree_util.tree_map
 leaves = jax.tree_util.tree_leaves
@@ -86,17 +89,15 @@ def test_scale_invariance_needs_layer_norm(enable_x64):
 
 
 def test_shift_gauge_dense_and_conv(enable_x64):
-    """The ``center`` ablation removes exactly the shift directions that are symmetries:
-    a common row and a common bias for dense layers, only a common bias for conv layers."""
+    """The shift directions that are symmetries: a common row and a common bias for dense
+    layers, only a common bias for conv layers."""
     nd, p, x = _net("minatar_cnn")
     conv, dense = p["torso"][0], p["torso"][1]
     u = jax.random.normal(jax.random.PRNGKey(3), (dense["w"].shape[1],), F64)
     shifted = {"w": dense["w"] + u[None, :], "b": dense["b"] + 0.7}
     assert _rel_change(nd, p, _with_layer(p, 1, shifted), x) < 1e-6
-    np.testing.assert_allclose(R.center(shifted)["w"], R.center(dense)["w"], atol=1e-12)
     assert _rel_change(nd, p, _with_layer(p, 0, {"w": conv["w"], "b": conv["b"] + 0.7}), x) < 1e-6
     assert _rel_change(nd, p, _with_layer(p, 0, {"w": conv["w"] + 0.05, "b": conv["b"]}), x) > 1e-3   # not a symmetry
-    np.testing.assert_array_equal(R.center(conv)["w"], conv["w"])
 
 
 def test_gradient_is_orthogonal_to_layer(enable_x64):
@@ -112,7 +113,7 @@ def test_gradient_is_orthogonal_to_layer(enable_x64):
 
 
 @pytest.mark.parametrize("arch", ["mlp", "minatar_cnn"])
-def test_projection_tangent_retraction(arch, enable_x64):
+def test_projection_and_tangent(arch, enable_x64):
     nd, p, x = _net(arch)
     key = jax.random.PRNGKey(4)
     for l in range(len(nd.torso)):
@@ -130,8 +131,8 @@ def test_projection_tangent_retraction(arch, enable_x64):
         assert abs(float(R.dot(d, theta))) < 1e-12 * float(R.norm(d) * radius)
         assert float(R.radial_share(delta, theta)) > 1e-4 and float(R.radial_share(d, theta)) < 1e-20
         np.testing.assert_allclose(float(R.dot(d, d) + R.dot(delta, theta) ** 2 / radius**2), float(R.dot(delta, delta)), rtol=1e-10)
-        # retraction: exact norm, and a rotation of exactly arctan(|d| / R)
-        new = R.retract(theta, d, radius)
+        # a tangent step followed by the projection rotates by exactly arctan(|d| / R)
+        new = R.project(tmap(jnp.add, theta, d), radius)
         np.testing.assert_allclose(float(R.norm(new)), float(radius), rtol=1e-12)
         np.testing.assert_allclose(float(R.rotation(theta, new)), float(jnp.arctan(R.norm(d) / radius)), rtol=1e-9)
 
@@ -153,10 +154,10 @@ def test_sparse_zeros_stay_zero_under_sphere_stage():
     mask = tmap(lambda a: a != 0, p)
     new = tmap(lambda a, m: a + 1e-2 * m * jnp.sign(a), p, mask)
     z = tmap(lambda a, m: m * jnp.ones_like(a), p, mask)
-    for mode in ("project", "tangent", "servo"):
-        rot = R.Rotation({"sphere": mode, "sphere_kwargs": {"transport_trace": True}})
+    for transport in (False, True):
+        rot = R.Rotation({"sphere": "project", "sphere_kwargs": {"transport_trace": transport}})
         _, rs = rot.init(nd, p)
-        out, z2, _, _ = rot.step("q", nd, rs, p, new, z)
+        out, z2, _ = rot.step("q", nd, rs, p, new, z)
         for l in range(2):
             for k in ("w", "b"):
                 assert not np.any(np.asarray(out["torso"][l][k])[~np.asarray(mask["torso"][l][k])])
@@ -176,6 +177,12 @@ def test_dense_radius_rescales_without_changing_the_function(enable_x64):
     # the reference value is the norm of an unsparsified default init (zero biases)
     dense = nets.init_net(jax.random.PRNGKey(5), nets.make_netdef("mlp", (64,), [3], (512,)), dtype=F64)
     np.testing.assert_allclose(float(R.norm(dense["torso"][0])), R.dense_radius(dense["torso"][0]), rtol=2e-2)
+    # logging only: ``radius: dense`` is an option of the projection, so nothing is rescaled
+    # and the reference radius is the norm at initialization
+    q, rs = R.Rotation({"rotation_log": True, "sphere_kwargs": {"radius": "dense"}}).init(nd, p)
+    assert _same(p, q)
+    for l in range(2):
+        np.testing.assert_allclose(float(rs.radius[l]), float(R.norm(p["torso"][l])), rtol=1e-12)
 
 
 # ------------------------------------------------------------------ the stage on a synthetic stream
@@ -196,64 +203,31 @@ def _synthetic(mode, kwargs, steps, scale_fn, seed=0, dtype=jnp.float32):
                  for l, layer in enumerate(p["torso"])]
         new = dict(p, torso=torso)
         z = tmap(lambda a: 0.8 * a + 1.0, z)
-        out, z, rs, info = rot.step("q", nd, rs, p, new, z)
+        out, z, info = rot.step("q", nd, rs, p, new, z)
         return (out, z, rs), info
 
     (p, z, rs), info = jax.jit(lambda c: jax.lax.scan(body, c, jnp.arange(1, steps + 1)))((p, z0, rs))
     return nd, p, z, rs, {k: np.asarray(v) for k, v in info.items()}
 
 
-def test_servo_holds_the_target_rotation_at_steady_state():
-    """Layers whose proposals differ 30x in size, and whose size also fluctuates 4x from
-    step to step, all end up with RMS rotation omega."""
-    omega = 1e-3
-    size = lambda t, l: jnp.asarray([3e-5, 1e-3])[l] * (1.0 + 3.0 * (t % 7 == 0))
-    nd, p, z, rs, info = _synthetic("servo", {"omega": omega, "s_min": 1e-3, "s_max": 1e3, "omega_max_ratio": 100.0}, 6000, size)
+def test_log_columns_on_a_synthetic_stream():
+    """Logging only: ``_norm_ratio`` is ``||theta|| / R`` with R the norm at step 0, and the
+    stream is not touched.  With the projection it is 1 and ``_norm`` is R."""
+    size = lambda t, l: jnp.asarray([1e-3, 3e-2])[l]
+    nd, p0, _ = _net("mlp", jnp.float32)
+    r0 = [float(R.norm(layer)) for layer in p0["torso"]]
+    _, p, z, rs, info = _synthetic(None, {}, 200, size)
+    assert set(info) == {f"q_L{l}_{c}" for l in (0, 1) for c in ("norm", "norm_ratio", "rot", "radial")}
     for l in range(2):
-        rms = np.sqrt(np.mean(info[f"q_L{l}_rot"][3000:] ** 2))
-        np.testing.assert_allclose(rms, omega, rtol=0.05)
-        assert info[f"q_L{l}_cap"][3000:].sum() == 0
-        np.testing.assert_allclose(info[f"q_L{l}_norm"], float(rs.radius[l]), rtol=1e-5)   # radius never drifts
-        assert info[f"q_L{l}_radial"].max() < 1.0
-        # transport: the trace is tangent at the new point
-        zl, th = z["torso"][l], p["torso"][l]
-        assert abs(float(R.dot(zl, th))) < 1e-4 * float(R.norm(zl) * R.norm(th))
-    # the two layers needed very different gains to get there
-    assert np.median(info["q_L0_gain"][3000:]) > 10 * np.median(info["q_L1_gain"][3000:])
-
-
-def test_servo_gain_respects_clip_and_cap():
-    omega = 1e-3
-    # (a) proposals far too small / far too large for the clip: the gain sits on the bound
-    size = lambda t, l: jnp.asarray([1e-7, 1e-1])[l]
-    _, _, _, _, info = _synthetic("servo", {"omega": omega, "s_min": 0.5, "s_max": 4.0, "omega_max_ratio": 1e9}, 500, size)
+        np.testing.assert_allclose(float(rs.radius[l]), r0[l], rtol=1e-6)
+        np.testing.assert_allclose(info[f"q_L{l}_norm_ratio"], info[f"q_L{l}_norm"] / r0[l], rtol=1e-5)
+        np.testing.assert_allclose(info[f"q_L{l}_norm"][-1], float(R.norm(p["torso"][l])), rtol=1e-6)
+    assert info["q_L1_norm_ratio"][-1] > 1.05 > info["q_L0_norm_ratio"][-1]      # random steps add up radially
+    _, p, z, rs, proj = _synthetic("project", {}, 200, size)
     for l in range(2):
-        g = info[f"q_L{l}_gain"]
-        assert g[0] == 1.0                              # first step: no statistics yet, the optimizer's own step
-        assert g.min() >= 0.5 and g.max() <= 4.0
-    np.testing.assert_allclose(info["q_L0_gain"][10:], 4.0)
-    np.testing.assert_allclose(info["q_L1_gain"][10:], 0.5)
-    assert np.sqrt(np.mean(info["q_L0_rot"][10:] ** 2)) < 0.01 * omega      # s_max reached: target NOT met
-    # (b) a 1000x spike every 500 steps: no step rotates by more than arctan(omega_max)
-    size = lambda t, l: 1e-4 * (1.0 + 999.0 * (t % 500 == 0))
-    kw = {"omega": omega, "s_min": 1e-3, "s_max": 1e3, "omega_max_ratio": 10.0, "beta": 0.99}
-    _, _, _, _, info = _synthetic("servo", kw, 2000, size)
-    for l in range(2):
-        rot, cap = info[f"q_L{l}_rot"], info[f"q_L{l}_cap"]
-        assert rot.max() <= np.arctan(10.0 * omega) * (1 + 1e-3)
-        assert cap[499::500].all() and cap.sum() >= 4
-        np.testing.assert_allclose(rot[499::500], np.arctan(10.0 * omega), rtol=1e-3)
-    # without the cap the same spikes rotate the layer much further
-    _, _, _, _, free = _synthetic("servo", dict(kw, omega_max_ratio=1e9), 2000, size)
-    assert free["q_L1_rot"].max() > 10 * info["q_L1_rot"].max()
-
-
-def test_servo_schedule():
-    rot = R.Rotation({"sphere": "servo", "sphere_kwargs": {"omega": 2e-3, "schedule_p": 0.5, "T0": 100.0, "f_min": 0.25}})
-    t = jnp.asarray([0.0, 300.0, 1e9])
-    np.testing.assert_allclose(rot.omega_t(t), [2e-3, 1e-3, 5e-4], rtol=1e-6)
-    const = R.Rotation({"sphere": "servo", "sphere_kwargs": {"omega": 2e-3}})
-    np.testing.assert_allclose(const.omega_t(t), 2e-3, rtol=1e-6)
+        np.testing.assert_allclose(proj[f"q_L{l}_norm_ratio"], 1.0, rtol=1e-5)
+        np.testing.assert_allclose(proj[f"q_L{l}_norm"], r0[l], rtol=1e-5)
+        assert proj[f"q_L{l}_rot"].min() > 0
 
 
 def test_project_arm_leaves_a_radial_trace_unless_transported():
@@ -270,11 +244,29 @@ def test_config_validation():
     with pytest.raises(ValueError):
         R.Rotation({"sphere": "sphere"})
     with pytest.raises(ValueError):
-        R.Rotation({"sphere": "servo", "sphere_kwargs": {"omga": 1e-3}})
+        R.Rotation({"sphere": "project", "sphere_kwargs": {"raduis": "dense"}})
     with pytest.raises(ValueError):
-        R.Rotation({"sphere": "servo", "sphere_kwargs": {"s_min": 2.0, "s_max": 1.0}})
+        R.Rotation({"sphere": "project", "sphere_kwargs": {"radius": "unit"}})
     off = R.Rotation({})
     assert not off.active and off.mode is None and not off.log
+    nap = R.Rotation({"sphere": "project"})
+    assert nap.active and nap.mode == "project" and not nap.transport and nap.radius == "init"
+    assert R.Rotation({"sphere": "none", "rotation_log": True}).mode is None
+
+
+@pytest.mark.parametrize("cfg", [
+    {"sphere": "servo"}, {"sphere": "tangent"},
+    {"sphere": "project", "sphere_kwargs": {"omega": 3e-4}},
+    {"sphere": "project", "sphere_kwargs": {"s_min": 0.1, "s_max": 10.0}},
+    {"sphere": "project", "sphere_kwargs": {"center": True}},
+])
+def test_removed_modes_and_options_are_rejected(cfg):
+    """The servo and tangent modes and every servo option are gone, loudly: an old config
+    must not silently run as something else."""
+    with pytest.raises(ValueError):
+        R.Rotation(cfg)
+    assert R.MODES == (None, "none", "project")
+    assert R.RotState._fields == ("radius",)
 
 
 # ------------------------------------------------------------------ agents
@@ -317,58 +309,135 @@ def _same(a, b):
 
 @pytest.mark.parametrize("method", ["stream_q_2026", "stream_ac_2026", "stream_q_2024"])
 def test_logging_does_not_change_training(method):
+    init, _, _ = _rollout(method, steps=0, rotation_log=True)
     base, a0, i0 = _rollout(method)
     logged, a1, i1 = _rollout(method, rotation_log=True)
-    assert set(base) == set(logged)                      # logging adds no learner state
-    assert _same(base, logged), "parameters or optimizer state differ with logging on"
-    np.testing.assert_array_equal(a0, a1)
     est = [n[: -len("_step_size")] for n in i0 if n.endswith("_step_size")]
+    # the only state logging adds is the reference radii, which nothing but the log reads
+    assert set(logged) - set(base) == {e + "_rot" for e in est} and set(base) <= set(logged)
+    assert _same(base, {k: logged[k] for k in base}), "parameters or optimizer state differ with logging on"
+    np.testing.assert_array_equal(a0, a1)
     new = set(i1) - set(i0)
-    assert new == {f"{e}_L{l}_{c}" for e in est for l in (0, 1) for c in ("norm", "rot", "radial")}
+    assert new == {f"{e}_L{l}_{c}" for e in est for l in (0, 1) for c in ("norm", "norm_ratio", "rot", "radial")}
     for k in new:
         assert np.all(np.isfinite(i1[k])) and i1[k].shape == (300,)
+    for k in i0:
+        np.testing.assert_array_equal(i0[k], i1[k])
     for e in est:
         assert i1[f"{e}_L1_rot"].max() > 0 and i1[f"{e}_L1_norm"].min() > 0
         assert 0.0 <= i1[f"{e}_L1_radial"].min() and i1[f"{e}_L1_radial"].max() <= 1.0 + 1e-6
+        for l in (0, 1):
+            # the radius is the norm at initialization and never changes ...
+            r0 = float(R.norm(init[e]["torso"][l]))
+            np.testing.assert_allclose(float(logged[e + "_rot"].radius[l]), r0, rtol=1e-6)
+            if r0 == 0:     # an all-zero layer (stream_q_2024's first classic-control layer): no radius, ratio logged as 0
+                assert method == "stream_q_2024" and l == 0
+                np.testing.assert_array_equal(i1[f"{e}_L{l}_norm_ratio"], 0.0)
+                continue
+            # ... and norm_ratio is the layer norm in units of it
+            np.testing.assert_allclose(i1[f"{e}_L{l}_norm_ratio"], i1[f"{e}_L{l}_norm"] / r0, rtol=1e-5)
+            np.testing.assert_allclose(i1[f"{e}_L{l}_norm_ratio"][-1], float(R.norm(logged[e]["torso"][l])) / r0, rtol=1e-5)
 
 
-@pytest.mark.parametrize("base,arms", [("stream_q_2026", ["stream_q_nap", "stream_q_servo"]), ("stream_ac_2026", ["stream_ac_nap", "stream_ac_servo"])])
+def test_logging_with_dense_radius_option_leaves_the_initial_parameters():
+    """``sphere_kwargs.radius`` belongs to the projection: with logging only, init returns
+    the parameters of the base preset."""
+    base, _, _ = _rollout("stream_q_2026", steps=0)
+    logged, _, _ = _rollout("stream_q_2026", steps=0, rotation_log=True, sphere_kwargs={"radius": "dense"})
+    assert _same(base, {k: logged[k] for k in base})
+
+
+def _common(method):
+    return load_preset(method)["common"]
+
+
+def _suites(method):
+    return load_preset(method)["suites"]
+
+
+def test_presets_differ_from_their_base_by_the_stated_keys_only():
+    """Each preset of this study is its base plus the keys named in its header; the
+    step-size change and the projection are separate presets, so a screen can tell them apart."""
+    base = _common("stream_q_2026")
+    for m in ("stream_q_2026_rotlog", "stream_q_2026_lr10", "stream_q_nap", "stream_q_nap_lr10", "stream_q_nap_lr10_dense"):
+        assert _suites(m) == _suites("stream_q_2026") and load_preset(m)["agent"] == "stream_q"
+    assert _suites("stream_ac_nap") == _suites("stream_ac_2026")
+    lr10 = dict(base, optimizer_kwargs={"lr": 3.0e-3, "outer": {"beta": 0.99995}}, rotation_log=True)
+    assert base["optimizer_kwargs"] == {"lr": 3.0e-4, "outer": {"beta": 0.99995}}
+    assert _common("stream_q_2026_rotlog") == dict(base, rotation_log=True)
+    assert _common("stream_q_2026_lr10") == lr10
+    assert _common("stream_q_nap") == dict(base, sphere="project", sphere_kwargs={"transport_trace": False})
+    assert _common("stream_q_nap_lr10") == dict(lr10, sphere="project", sphere_kwargs={"transport_trace": False, "radius": "init"})
+    assert _common("stream_q_nap_lr10_dense") == dict(lr10, sphere="project", sphere_kwargs={"transport_trace": False, "radius": "dense"})
+    assert _common("stream_ac_nap") == dict(_common("stream_ac_2026"), sphere="project", sphere_kwargs={"transport_trace": False})
+
+
+@pytest.mark.parametrize("logged,base,over", [
+    ("stream_q_2026_rotlog", "stream_q_2026", {}),
+    ("stream_q_2026_lr10", "stream_q_2026", {"optimizer_kwargs": {"lr": 3.0e-3, "outer": {"beta": 0.99995}}}),
+])
+def test_logging_presets_train_like_their_unlogged_base(logged, base, over):
+    ref, a_ref, _ = _rollout(base, **over)
+    st, a, info = _rollout(logged)
+    assert _same(ref, {k: st[k] for k in ref})
+    np.testing.assert_array_equal(a, a_ref)
+    assert "q_L1_norm_ratio" in info
+
+
+@pytest.mark.parametrize("base,arms", [("stream_q_2026", ["stream_q_nap"]), ("stream_ac_2026", ["stream_ac_nap"]),
+                                       ("stream_q_2026_lr10", ["stream_q_nap_lr10", "stream_q_nap_lr10_dense"])])
 def test_arms_off_reproduce_the_base_preset(base, arms):
     ref, a_ref, i_ref = _rollout(base)
     for arm in arms:
         cfg_arm = _agent_cfg(arm)
         assert {k: v for k, v in cfg_arm.items() if k not in ("sphere", "sphere_kwargs")} == _agent_cfg(base)
         off, a_off, i_off = _rollout(arm, sphere=None)
-        assert _same(ref, off) and set(i_off) == set(i_ref)
+        assert _same({k: ref[k] for k in ref}, {k: off[k] for k in ref}) and set(i_off) == set(i_ref)
         np.testing.assert_array_equal(a_ref, a_off)
         on, a_on, _ = _rollout(arm)
         assert not _same({k: ref[k] for k in ref}, {k: on[k] for k in ref})      # the arm does something
 
 
-@pytest.mark.parametrize("method", ["stream_q_nap", "stream_q_servo", "stream_ac_nap", "stream_ac_servo"])
-def test_new_presets_run_and_keep_the_radius(method):
+NAP_PRESETS = ["stream_q_nap", "stream_ac_nap", "stream_q_nap_lr10", "stream_q_nap_lr10_dense"]
+
+
+@pytest.mark.parametrize("method", NAP_PRESETS)
+def test_nap_presets_run_and_keep_the_radius(method):
     st0, _, _ = _rollout(method, steps=0)
     st, actions, info = _rollout(method, steps=400, rotation_log=True)
     assert all(np.all(np.isfinite(np.asarray(x))) for x in leaves(st) if jnp.issubdtype(x.dtype, jnp.floating))
     assert all(np.all(np.isfinite(v)) for v in info.values())
-    for name in [k[:-4] for k in st if k.endswith("_rot")]:
+    assert not any(k.endswith(("_gain", "_cap")) for k in info)
+    names = [k[:-4] for k in st if k.endswith("_rot")]
+    assert names
+    for name in names:
         for l, radius in enumerate(st[name + "_rot"].radius):
             np.testing.assert_allclose(float(R.norm(st[name]["torso"][l])), float(radius), rtol=1e-5)
             np.testing.assert_allclose(float(R.norm(st0[name]["torso"][l])), float(radius), rtol=1e-6)   # the initial norm
             np.testing.assert_allclose(info[f"{name}_L{l}_norm"], float(radius), rtol=1e-5)
-        assert int(st[name + "_rot"].t) == 400
-        if method.endswith("servo"):
-            g, capped = info[f"{name}_L1_gain"], info[f"{name}_L1_cap"] > 0
-            assert g.max() <= 10.0 + 1e-6
-            assert g[~capped].min() >= 0.1 - 1e-6        # the hard cap may take the gain below s_min
-            assert info[f"{name}_L1_rot"].max() <= np.arctan(10 * 3e-4) * (1 + 1e-3)
+            np.testing.assert_allclose(info[f"{name}_L{l}_norm_ratio"], 1.0, rtol=1e-5)
+            if method.endswith("_dense"):
+                np.testing.assert_allclose(float(radius), np.sqrt(128 / 3.0), rtol=1e-6)
+
+
+def test_dense_radius_divides_the_rotation_per_step():
+    """Why the dense-radius arm is the step-size control of the projection: with the norm
+    fixed, the same optimizer steps rotate a layer by about R_init / R_dense as much.
+    (Not exact after the first step: the two runs then see different parameters.)"""
+    _, _, a = _rollout("stream_q_nap_lr10", steps=1)
+    _, _, b = _rollout("stream_q_nap_lr10_dense", steps=1)
+    st0, _, _ = _rollout("stream_q_nap_lr10", steps=0)
+    for l in (0, 1):
+        r_init, r_dense = float(st0["q_rot"].radius[l]), np.sqrt(128 / 3.0)
+        assert r_dense > 2 * r_init
+        np.testing.assert_allclose(b[f"q_L{l}_rot"][0] / a[f"q_L{l}_rot"][0], r_init / r_dense, rtol=0.05)
 
 
 @pytest.mark.parametrize("name,arch,kind", [("stream_ac", "mlp", "continuous"), ("stream_q", "minatar_cnn", "discrete"), ("stream_rac", "mlp", "continuous")])
 def test_sphere_stage_vmapped_on_other_agents(name, arch, kind):
     shape = (10, 10, 4) if arch == "minatar_cnn" else (5,)
     spec = EnvSpec(shape, kind, n_actions=3, action_dim=2, time_limit=100)
-    cfg = dict(total_steps=100, arch=arch, hidden=[16] if arch == "minatar_cnn" else [16, 16], sphere="servo", rotation_log=True,
+    cfg = dict(total_steps=100, arch=arch, hidden=[16] if arch == "minatar_cnn" else [16, 16], sphere="project", rotation_log=True,
                init="dense")   # the sparse init would zero these small layers entirely (radius 0: skipped)
     ag = make_agent(name, cfg, spec)
     n = 3
@@ -379,7 +448,7 @@ def test_sphere_stage_vmapped_on_other_agents(name, arch, kind):
     for i in range(5):
         st, a, info = f(st, s, a, jnp.ones(n), s, jnp.zeros(n, bool), jnp.zeros(n, bool), jax.random.split(jax.random.PRNGKey(2 + i), n))
     assert all(np.all(np.isfinite(np.asarray(v))) for v in info.values())
-    assert any(k.endswith("_L0_gain") for k in info)
+    assert any(k.endswith("_L0_norm_ratio") for k in info)
     for est in ag.ops:
         for l, radius in enumerate(st[est + "_rot"].radius):
             np.testing.assert_allclose(jax.vmap(R.norm)(st[est]["torso"][l]), radius, rtol=1e-5)
@@ -388,8 +457,8 @@ def test_sphere_stage_vmapped_on_other_agents(name, arch, kind):
 def test_all_zero_layer_is_left_to_the_optimizer():
     """The 2026 sparse init zeroes both torso layers of a 32-unit MLP entirely: radius 0.
     The sphere stage must skip such layers (no division by zero) and change nothing."""
-    ref, a_ref, _ = _rollout("stream_q_2026", steps=100, hidden=[32, 32])
-    for arm in ("stream_q_nap", "stream_q_servo"):
+    for arm in ("stream_q_nap", "stream_q_nap_lr10"):
+        ref, a_ref, _ = _rollout("stream_q_2026" if arm == "stream_q_nap" else "stream_q_2026_lr10", steps=100, hidden=[32, 32])
         st0, _, _ = _rollout(arm, steps=0, hidden=[32, 32])
         assert [float(r) for r in st0["q_rot"].radius] == [0.0, 0.0]
         st, a, info = _rollout(arm, steps=100, hidden=[32, 32], rotation_log=True)
@@ -398,14 +467,20 @@ def test_all_zero_layer_is_left_to_the_optimizer():
         for x, y in zip(leaves(st["q"]), leaves(ref["q"])):
             np.testing.assert_allclose(x, y, rtol=1e-5, atol=1e-7)
         np.testing.assert_array_equal(a, a_ref)
+        for l in (0, 1):                                  # no radius to divide by: the ratio is logged as 0
+            np.testing.assert_array_equal(info[f"q_L{l}_norm_ratio"], 0.0)
+    # the same with logging only
+    _, _, info = _rollout("stream_q_2026_rotlog", steps=100, hidden=[32, 32])
+    assert all(np.all(np.isfinite(v)) for v in info.values())
+    np.testing.assert_array_equal(info["q_L1_norm_ratio"], 0.0)
 
 
-@pytest.mark.parametrize("arm", ["stream_q_nap", "stream_q_servo"])
+@pytest.mark.parametrize("arm", ["stream_q_nap", "stream_q_nap_lr10_dense"])
 def test_dense_radius_keeps_an_all_zero_layer_disabled(arm):
     """``radius: dense`` must not give an all-zero layer a positive radius: its first
     nonzero update would be scaled up to the full dense radius."""
     kw = dict(hidden=[32, 32], sphere_kwargs={"radius": "dense"})
-    ref, a_ref, _ = _rollout("stream_q_2026", steps=100, hidden=[32, 32])
+    ref, a_ref, _ = _rollout("stream_q_2026" if arm == "stream_q_nap" else "stream_q_2026_lr10", steps=100, hidden=[32, 32])
     st0, _, _ = _rollout(arm, steps=0, **kw)
     assert [float(r) for r in st0["q_rot"].radius] == [0.0, 0.0]
     st, a, _ = _rollout(arm, steps=100, **kw)
@@ -417,99 +492,30 @@ def test_dense_radius_keeps_an_all_zero_layer_disabled(arm):
 # ------------------------------------------------------------------ reports (not claims)
 
 
-def _quiet_phase(mode, kwargs, quiet_scale, seed, phase=(4000, 12000)):
-    """Semi-synthetic stream: the real StreamingOptimizer operator on a LayerNorm MLP, with
-    gradients of the output at random inputs and a signal delta that is pure zero-mean
-    noise.  Phase 1 has |delta| ~ 1; in the quiet phase delta is ``quiet_scale`` times
-    smaller (no reward, only bootstrap noise).  Returns, for the last torso layer: the mean
-    rotation per step late in phase 1 and in the last quarter of the quiet phase, the
-    rotation path length and the net displacement angle over the quiet phase, and the
-    largest gain."""
-    nd = nets.make_netdef("mlp", (6,), [1], (32, 32))
-    p = nets.apply_init_scheme(jax.random.PRNGKey(seed + 1), [nets.init_net(jax.random.PRNGKey(seed), nd)], "sparse_2026", 0.9)[0]
-    op = from_preset("streaming_v3", defaults={"gamma": 0.99, "lamda": 0.8}, lr=1e-3)
-    rot = R.Rotation({"sphere": mode, "rotation_log": True, "sphere_kwargs": kwargs})
-    rs = None
-    if rot.mode is not None:
-        p, rs = rot.init(nd, p)
-    n1, n2 = phase
-
-    def body(carry, t):
-        p, opt, rs = carry
-        kx, kd = jax.random.split(jax.random.fold_in(jax.random.PRNGKey(seed + 7), t))
-        x = jax.random.normal(kx, (6,))
-        g = jax.grad(lambda q: nets.net_apply(nd, q, x)[0][0])(p)
-        delta = jax.random.normal(kd, ()) * jnp.where(t > n1, quiet_scale, 1.0)
-        new, opt, _ = op.update(opt, p, g, delta)
-        out, z, rs2, info = rot.step("v", nd, rs, p, new, opt.z)
-        if rot.mode is not None:
-            opt, rs = opt._replace(z=z), rs2
-        return (out, opt, rs), (info["v_L1_rot"], info.get("v_L1_gain", jnp.float32(1.0)), out["torso"][1])
-
-    run = jax.jit(lambda c: jax.lax.scan(body, c, jnp.arange(1, n1 + n2 + 1)))
-    _, (rots, gains, thetas) = run((p, op.init(p), rs))
-    rots, gains = np.asarray(rots), np.asarray(gains)
-    start = tmap(lambda a: a[n1 - 1], thetas)
-    end = tmap(lambda a: a[-1], thetas)
-    return {"busy_rot": float(rots[n1 // 2:n1].mean()), "late_rot": float(rots[-(n2 // 4):].mean()), "quiet_path": float(rots[n1:].sum()),
-            "quiet_net": float(R.rotation(start, end)), "max_gain": float(gains[n1:].max())}
-
-
-ARMS = {
-    "baseline": (None, {}),
-    "project (NaP)": ("project", {}),
-    "tangent": ("tangent", {}),
-    "servo s_max=10": ("servo", {"s_max": 10.0}),
-    "servo s_max=1e6 (unclipped)": ("servo", {"s_max": 1e6, "s_min": 1e-6}),
-}
-
-
-def test_report_servo_amplifies_noise_in_a_quiet_phase(capsys):
-    """REPORTS the red team's concern; asserts nothing about the outcome.  When the signal
-    is pure noise and becomes 30x smaller, a per-weight-normalised optimizer's steps
-    shrink with it.  The servo raises its gain to keep rotating at omega, so it moves the
-    weights on noise; the clip s_max bounds the factor."""
-    omega_runs = _quiet_phase(None, {}, 1.0 / 30.0, 0)
-    omega = omega_runs["busy_rot"]                      # servo target matched to the baseline's busy-phase rotation
-    rows = {}
-    for label, (mode, kw) in ARMS.items():
-        kw = dict(kw, omega=omega) if mode == "servo" else kw
-        res = [_quiet_phase(mode, kw, 1.0 / 30.0, seed) for seed in (0, 1)]
-        rows[label] = {k: float(np.mean([r[k] for r in res])) for k in res[0]}
-    ref = rows["project (NaP)"]
-    with capsys.disabled():
-        print(f"\n[report] quiet phase (delta is noise, 30x smaller), 12000 steps, last LayerNorm layer, 2 seeds, omega = {omega:.2e}")
-        print(f"{'arm':30s} {'busy rot/step':>14s} {'late quiet rot':>15s} {'quiet path':>11s} {'quiet net':>10s} {'max gain':>9s} {'late / NaP':>11s} {'path / NaP':>11s} {'net / NaP':>10s}")
-        for label, r in rows.items():
-            print(f"{label:30s} {r['busy_rot']:14.3e} {r['late_rot']:15.3e} {r['quiet_path']:11.4f} {r['quiet_net']:10.4f} {r['max_gain']:9.1f} "
-                  f"{r['late_rot'] / ref['late_rot']:11.2f} {r['quiet_path'] / ref['quiet_path']:11.2f} {r['quiet_net'] / ref['quiet_net']:10.2f}")
-    assert all(np.isfinite(v) for r in rows.values() for v in r.values())
-    assert rows["servo s_max=10"]["max_gain"] <= 10.0 + 1e-5       # the clip is the only guarantee tested here
-
-
 def test_report_layer_norm_growth_in_a_short_run(tmp_path, capsys):
-    """Step 0 in miniature: stream_q_2026 on CartPole for a few thousand steps with logging
-    on.  REPORTS whether the layer norms grow; a run this short cannot decide the question."""
+    """The diagnostic in miniature: CartPole for a few thousand steps at the preset step size
+    and at 10x.  REPORTS the layer norms in units of their initial value; a run this short
+    cannot decide anything about returns."""
     pd = pytest.importorskip("pandas")
     from usrl.runner import run
 
     steps = 6000
-    out = run("stream_q_2026", "CartPole-v1", [0, 1], total_steps=steps, out_dir=str(tmp_path), log_interval=1000,
-              verbose=False, overrides=["agent.rotation_log=true"], device="cpu")
-    d = pd.read_csv(out / "diagnostics.csv")
-    cols = ["q_L0_norm", "q_L1_norm", "q_L0_rot", "q_L1_rot", "q_L0_radial", "q_L1_radial"]
-    assert set(cols) <= set(d.columns) and np.isfinite(d[cols].to_numpy()).all()
-    mean = d.groupby("step")[cols].mean()
-    with capsys.disabled():
-        print(f"\n[report] stream_q_2026, CartPole-v1, {steps} steps, 2 seeds (interval means)")
-        print(mean.to_string(float_format=lambda v: f"{v:.3e}"))
-        for l in (0, 1):
-            first, last = mean[f"q_L{l}_norm"].iloc[0], mean[f"q_L{l}_norm"].iloc[-1]
-            r0, r1 = mean[f"q_L{l}_rot"].iloc[0], mean[f"q_L{l}_rot"].iloc[-1]
-            print(f"[report] layer {l}: norm {first:.4f} -> {last:.4f} ({last / first:.4f}x), rotation/step {r0:.2e} -> {r1:.2e} ({r1 / r0:.2f}x)")
+    cols = [f"q_L{l}_{c}" for l in (0, 1) for c in ("norm", "norm_ratio", "rot", "radial")]
+    for method in ("stream_q_2026_rotlog", "stream_q_2026_lr10"):
+        out = run(method, "CartPole-v1", [0, 1], total_steps=steps, out_dir=str(tmp_path), log_interval=1000, verbose=False, device="cpu")
+        d = pd.read_csv(out / "diagnostics.csv")
+        assert set(cols) <= set(d.columns) and np.isfinite(d[cols].to_numpy()).all()
+        mean = d.groupby("step")[cols].mean()
+        with capsys.disabled():
+            print(f"\n[report] {method}, CartPole-v1, {steps} steps, 2 seeds (interval means)")
+            print(mean.to_string(float_format=lambda v: f"{v:.3e}"))
+            for l in (0, 1):
+                r0, r1 = mean[f"q_L{l}_rot"].iloc[0], mean[f"q_L{l}_rot"].iloc[-1]
+                print(f"[report] layer {l}: norm / initial norm in the last interval {mean[f'q_L{l}_norm_ratio'].iloc[-1]:.4f}, "
+                      f"rotation/step {r0:.2e} -> {r1:.2e} ({r1 / r0:.2f}x)")
 
 
-@pytest.mark.parametrize("method", ["stream_q_nap", "stream_q_servo", "stream_ac_nap", "stream_ac_servo"])
+@pytest.mark.parametrize("method", NAP_PRESETS + ["stream_q_2026_rotlog", "stream_q_2026_lr10"])
 def test_new_presets_run_end_to_end(method, tmp_path):
     import json
 

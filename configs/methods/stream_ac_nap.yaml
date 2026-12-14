@@ -1,4 +1,8 @@
 # Stream AC(lambda), 2026 recipe with norm projection (NaP) (arXiv 2410.14606v3).
+# REFERENCE ARM ONLY (a published technique, not a proposed method).  First GPU screen
+# (30 seeds, 81,920 steps): no difference from the 2026 preset on any available task; at
+# this step size the layer norms barely move, so there is nothing to project away.
+# The preset is unchanged since that screen.  See docs/unified_framework.md, section 2.8.
 agent: stream_ac
 source: "mohmdelsayed/streaming-drl@2026: stream_ac_continuous.py, stream_ac_discrete*.py"
 common:

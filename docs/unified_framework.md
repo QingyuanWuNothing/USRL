@@ -3,8 +3,9 @@
 Part 1 summarizes every implemented method: the problem it addresses, its contribution,
 and its concrete modifications. Part 2 derives one framework that expresses all of them,
 so that a new method is a new combination or a new component, not a new agent file.
-Section 2.7 maps the framework onto the code. Section 2.8 describes an optional sixth stage
-(per-layer rotation: logging, norm projection, rotation servo).
+Section 2.7 maps the framework onto the code. Section 2.8 describes a per-layer rotation
+diagnostic and norm projection as a reference arm (no new method; a rotation servo proposed
+there was removed after its first GPU screen).
 
 ## Part 1. What each method contributes
 
@@ -225,10 +226,17 @@ Equivalence was checked when the code was restructured: every preset reproduced 
 previous implementation's action sequence on a fixed transition stream (exactly for
 discrete actions, to within 1e-3 for continuous ones).
 
-### 2.8 Optional stage 6: LayerNorm layers on a sphere (`core/rotation.py`)
+### 2.8 Per-layer rotation: diagnostic, and norm projection as a reference arm (`core/rotation.py`)
 
 Off by default; with the keys below unset every preset is unchanged bit for bit
 (`tests/test_rotation.py`).
+
+**Status after the first GPU screen.** This section first proposed a *rotation servo*: tangent
+updates, retraction to a fixed norm and a per-layer gain holding the rotation per step at a
+target ω. The servo, its control arm `sphere: tangent`, all their options and the presets
+`stream_q_servo` / `stream_ac_servo` have been **removed**. What remains is a diagnostic and
+Normalize-and-Project as a reference arm; **no new update rule is proposed here**. Everything
+below that is not the GPU screen itself is a CPU pilot and is **unvalidated**.
 
 **The invariance.** Each torso layer is `y = W x + b` followed by a parameter-free LayerNorm
 over all entries of `y`. Checked numerically, not assumed:
@@ -244,81 +252,131 @@ So the scale-invariant object is θ_l = (W_l, b_l) per torso layer of a net with
 `layer_norm: true`. Only its direction matters; its norm sets how far a given step rotates it.
 Heads are not scale-invariant and are never touched.
 
-**Step 0: logging (`rotation_log: true`).** No change to training. For every estimator `<e>`
-with an operator and every torso layer `<l>`, `diagnostics.csv` gains interval means of
+**The diagnostic (`rotation_log: true`).** No change to training: parameters, optimizer state
+and actions are bit-identical on CPU (tested); the agent state gains `<e>_rot`, the reference
+radii R_l, which only the log reads. For every estimator `<e>` with an operator and every
+torso layer `<l>`, `diagnostics.csv` gains interval means of
 
 | Column | Meaning |
 |---|---|
 | `<e>_L<l>_norm` | ‖θ_l‖ after the step |
+| `<e>_L<l>_norm_ratio` | ‖θ_l‖ / R_l, with R_l the layer's norm at initialization (under `sphere: project`, its radius, so the ratio is 1). 0 for a layer that is entirely zero at initialization (R_l = 0; read `_norm` there) |
 | `<e>_L<l>_rot` | realized rotation of the step, in radians: the angle between θ_l before and after |
 | `<e>_L<l>_radial` | radial share of the operator's update Δ: ⟨Δ, θ⟩² / (‖Δ‖²‖θ‖²) ∈ [0, 1] |
-| `<e>_L<l>_gain`, `<e>_L<l>_cap` | servo only: the gain s, and how often the hard cap bound |
 
-`sweeps/rotation_logging.yaml` runs this on the existing Stream-X presets. It is the experiment
-to run first: the stage below is only motivated if the layer norms grow substantially (about
-1.5× or more) or the rotation per step drifts (about 2× or more) over a long stream. A
-6 000-step CartPole run cannot tell (norm of the second layer +1%, rotation per step falling to
-0.3–0.4× as the TD error falls); that is a sanity check of the logging, not evidence.
+`_norm_ratio` was added after the screen because `_norm` is an interval mean and misses the
+initial value: at lr 3e-3 the first 8,192-step mean of the last Breakout torso layer is already
+4.5 against an initial norm of 1.4.
 
-**The sphere stage (`sphere: project | tangent | servo`, options in `sphere_kwargs`).** Applied
-in `Agent.apply` after an estimator's operator step, to the update Δ = θ′ − θ that the operator
-made, whatever the preset. R_l is the layer's norm at initialization (`radius: init`) or the
-norm of an unsparsified default init, √(n_out/3) (`radius: dense`; the layer is rescaled once,
-which leaves the function as it is).
+**Norm projection (`sphere: project`, options in `sphere_kwargs`).** Normalize-and-Project
+(Lyle et al. 2024, arXiv 2407.01800), a published technique, applied in `Agent.apply` after an
+estimator's operator step: θ ← R·θ′/‖θ′‖. Difference from the paper: the paper removes bias
+terms; here biases stay and are part of the projected vector. R_l is the layer's norm at
+initialization (`radius: init`, the default) or the norm of an unsparsified default init,
+√(n_out/3) (`radius: dense`; the layer is rescaled once, which leaves the function as it is).
+`transport_trace: true` (default false: the published method has no trace) also removes the
+component of the eligibility trace along the new θ_l, which cannot change the function but is
+part of the next raw update δ·z and of per-weight statistics such as StreamingOptimizer's max.
 
-| Arm | Update | Status |
-|---|---|---|
-| `project` | θ ← R·θ′/‖θ′‖ | **Normalize-and-Project** (Lyle et al. 2024, arXiv 2407.01800), a published technique, here applied to streaming agents. It is the baseline arm. Difference from the paper: the paper removes bias terms; here biases stay and are part of the projected vector. |
-| `tangent` | Δ_t = Δ − ⟨Δ,θ⟩θ/‖θ‖²; θ ← R·(θ + Δ_t)/‖θ + Δ_t‖ | the tangent projection of AdamP with a retraction; the control arm "sphere without the controller" |
-| `servo` | as `tangent` with Δ_t scaled by a gain s that holds the RMS rotation per step at ω_t | **new and unvalidated**; see below |
-
-Servo, per layer and step: rot = ‖Δ_t‖/R; r̄ = bias-corrected RMS of rot over *previous* steps
-(EMA rate `beta`); s = clip(ω_t/r̄, `s_min`, `s_max`); s ← min(s, `omega_max_ratio`·ω_t/rot), a
-hard cap so that no step rotates by more than arctan(`omega_max_ratio`·ω_t);
-ω_t = `omega`·max(`f_min`, (1 + t/`T0`)^(−`schedule_p`)). The step then rotates the layer by
-exactly arctan(s·rot). The gain is relative to the configured optimizer's own step (s = 1 is
-that step), so `s_max` bounds the amplification of a small update.
-
-**The trace.** After any of these the layer has moved along the sphere, so the eligibility
-trace z_l has a component along the new θ_l. That component cannot change the function, but it
-is part of the next raw update δ·z and of per-weight statistics such as StreamingOptimizer's
-max. `transport_trace: true` removes it (z ← z − ⟨z,θ⟩θ/‖θ‖²); it is on by default for
-`tangent`/`servo` and off for `project` (the published method has no trace). `center: true`
-additionally removes the shift-gauge part of Δ; a critic measured that part at about 2% of the
-squared norm, so it is an ablation and off by default.
+With the norm fixed, StreamingOptimizer's per-weight-bounded step rotates a layer by an amount
+set by lr / R_l for the whole run. **The radius is therefore a step-size constant**, and the
+95% sparse init makes `radius: init` small (1.4 for the 128-unit MinAtar layer, against 6.5 for
+`radius: dense`). `tests/test_rotation.py::test_dense_radius_divides_the_rotation_per_step`
+checks the ratio on the first step.
 
 **Sparse init and degenerate layers.** No mask is stored anywhere in the repo: the zeros of the
-sparse init are ordinary weights. Projection, tangent projection and transport only add
-multiples of θ_l, so a weight that is zero and that the optimizer did not move stays exactly
-zero (`center` is the exception). A layer that is *entirely* zero after the sparse init (this
-happens for small layers: the 2026 init at 95% zeroes both torso layers of a 32-unit MLP) has
-R = 0 and no direction; the stage skips it permanently.
+sparse init are ordinary weights. Projection and transport only rescale θ_l or add multiples of
+it, so a weight that is zero and that the optimizer did not move stays exactly zero. A layer
+that is *entirely* zero after the sparse init (the 2026 init at 95% zeroes both torso layers of
+a 32-unit MLP; the 2024 init zeroes the first layer of its 32-unit classic-control MLP) has
+R = 0 and no direction; the projection skips it permanently, also with `radius: dense` (an
+automated review found that `dense` gave such a layer a positive radius; fixed and tested).
 
-**What is and is not claimed.**
+**What the first GPU screen showed** (30 seeds, 81,920 steps, mean return over episodes ending
+in the last 16,384 steps, Δ with 95% paired bootstrap interval; 13 of 32 comparisons finished).
 
-- `project` is NaP. `tangent` is AdamP's projection. Controlling the rotation per step
-  explicitly, equal across layers, is Kosson et al. (Rotational Equilibrium, arXiv 2305.17212);
-  a step proportional to the weight norm is a LARS trust ratio. The mechanism novelty of the
-  servo is thin: what is new is the closed loop on the *measured* rotation under traced,
-  per-weight-normalised streaming updates, and running any of these arms in a streaming agent.
-- The servo has **no evidence in its favour**. In the review's toy (21-state walk, LayerNorm
-  MLP, 100k steps, 2 seeds) the premise held (a layer norm grew 1.25–1.6× without projection),
-  but baseline, plain projection and servo had the same error and the same re-adaptation after
-  a reward-free phase; in that phase the baseline's rotation fell 10–30× while the servo raised
-  its gain 9–51× to keep rotating on bootstrap noise, with a quiet-phase error 2–12× the
-  baseline's, and at 3× the matched ω it was worse at the end of the run.
-- `tests/test_rotation.py::test_report_servo_amplifies_noise_in_a_quiet_phase` reproduces the
-  mechanism with the repo's StreamingOptimizer (signal = pure noise that becomes 30× smaller,
-  12 000 steps, 2 seeds, ω matched to the baseline's rotation): over the quiet phase the servo
-  moved the layer 7–8× further (path length) than plain projection with `s_max: 10`, and
-  10–11× with the clip removed (gain up to 16–24); plain projection and `tangent` moved it like
-  the baseline (within 20%). The ranges are over float32 and float64 runs of the test.
-  `s_max` is the only thing that bounds this, and its default of 10 is a guess.
-- The servo gives up the per-weight bound |Δ_i| < lr of StreamingOptimizer for a per-layer
-  angle bound. The cap depends on the current update, so it is an error-dependent clip; its
-  bind rate is logged. ω, `s_min`, `s_max` in the presets are untuned.
-- Not covered: the gradient-TD critics (their critic step does not go through `Agent.apply`),
-  the batch baselines (`dqn1`, `sac1`, `ppo1`, `sac`), and momentum buffers (not transported).
+| Arm vs its 2026 base | Result |
+|---|---|
+| `stream_q_nap` | Acrobot +0.5 [−23.8, +24.2], CartPole +67 [−13, +150], MountainCar +19 [−120, +156], Breakout +0.02 [−0.29, +0.35]: no difference on 4/4 tasks |
+| `stream_q_servo` (removed) | Asterix −0.15 [−0.25, −0.07] and Breakout −0.52 [−1.00, −0.08]: two losses; Acrobot +17 [−5, +39], CartPole +63 [−33, +156], MountainCar +165 [−21, +342]: unresolved; 1.19× the time |
+| `stream_ac_nap`, `stream_ac_servo` (removed) | Acrobot and CartPole only, every interval spans zero |
 
-Presets: `stream_q_nap`, `stream_ac_nap`, `stream_q_servo`, `stream_ac_servo` are the 2026
-presets plus these keys; any other preset takes them with `--set agent.sphere=project`.
+In the same screen `stream_q_2026` at lr 3e-3 (the baseline of another study, unpaired with
+these runs) scored Acrobot −116 against −144 at the default lr and −127 for the servo: a larger
+step alone covers the servo's best point estimate.
+
+**Why the servo was removed.** CPU pilots, few seeds, not proof.
+
+- One absolute target ω for every layer reassigns the step sizes between layers. Under the 2026
+  recipe the layers' own rotation per step differs by an order of magnitude. On Breakout
+  (2 seeds, 12,000 steps) the 128-unit layer rotates 1.3e-3 to 3.7e-3 rad/step, so with
+  ω = 3e-4 its gain sat at `s_min` = 0.1 for the whole run while the conv layer got 0.44–0.93:
+  the servo was a 10× step cut on the main layer in a screen that rewards speed. That, not
+  amplified noise in a quiet phase, is what the two MinAtar losses are consistent with.
+- No variant beat the base preset on Acrobot (10 seeds, 81,920 steps, screen metric; base
+  −139 ± 41): servo −138 ± 40, amplify-only (`s_min` = 1) −346 ± 210, shrink-only
+  (`s_max` = 1) −155 ± 53, tangent without the controller −156 ± 88.
+- A one-sided variant (gain ≤ 1, a per-layer trust region in angle: s = min(1, 3·r̄/rot) on the
+  raw update, no sphere) was prototyped outside the repo and was worse: Acrobot −503 ± 131
+  against −139 ± 41, and −325 against −118 at lr 3e-3, although the cap bound on under 1% of
+  the steps. It is not implemented. One prototype is evidence against that design, not against
+  every trust region.
+
+**What the diagnostic shows, and the two projection arms at 10× the step size.** The premise
+of the study was that norm growth acts as a hidden step-size decay that projection would
+remove. CPU pilots, unvalidated:
+
+- At the default lr 3e-4 there is almost nothing to remove at this horizon: over 81,920 steps
+  the last torso layer's norm goes 1.01 → 1.04 on CartPole and 1.01 → 1.17 on Acrobot, and
+  1.48 → 1.64 on Breakout over 40,960; the first layer moves by under 1%. This is the null
+  result of `stream_q_nap`.
+- At lr 3e-3 the last torso layer does grow, and early: to 2.7× on CartPole and 4.3× on Acrobot
+  by 81,920 steps; on Breakout the interval-mean norm is 4.5 in the first 8,192 steps, 6.6 at
+  40,960 and 7.9 at 81,920, from an initial 1.4. The first layer grows by under 20%. The
+  rotation per step of the last layer falls accordingly (Breakout: 7.8e-3 → 1.7e-3 rad/step).
+- Projecting that growth away at the initial radius (`stream_q_nap_lr10`) made no difference on
+  Acrobot (−116 ± 7 against −118 ± 17) or CartPole (893 against 893; 10 seeds each) and cost
+  return on Breakout: **3.56 ± 0.27 against 6.19 ± 0.30** (8 seeds, 81,920 steps, screen
+  metric). Under projection the last layer keeps rotating at 1.1e-2 rad/step late in the run,
+  6× the unprojected rate, and the mean |TD error| stays about 2× higher.
+- The same projection at the dense-init radius (`stream_q_nap_lr10_dense`: same lr, the last
+  layer held at norm 6.5 instead of 1.4, the conv layer at 2.3 instead of 1.06) recovered most
+  of that loss: **5.83 ± 0.31**, same 8 seeds; paired difference from the unprojected run
+  −0.36 (SE 0.20, 6 of 8 seeds negative, not resolved) against −2.64 (SE 0.13, 8 of 8) at the
+  initial radius. Its last-layer rotation, 5.7e-3 → 2.1e-3 rad/step, is close to the unprojected
+  run's. So most of the Breakout loss is the rotation rate lr / R_init that the projection
+  fixes, a step-size effect, and not the projection as such. One game, 8 seeds.
+
+Reading, as a hypothesis for the next screen and not a result: at a large step the unprojected
+network sets its own rotation rate by inflating the last layer within the first few thousand
+steps (which is also why a 10× lr is tolerated); projection at the small sparse-init radius
+pins the rate at lr / R_init, which is too fast for Breakout; projection at a radius near the
+one the network grows to behaves like the unprojected network. Under projection "radius" and
+"lr" are one knob, so a projection arm is only interpretable next to a step-size control.
+Nothing here shows that norm growth is harmful at this horizon, and nothing shows that
+projection is useful at it. The long-horizon
+question (does the fall of the rotation rate cost plasticity over millions of steps) is not
+touched by any of this; `sweeps/rotation_logging.yaml` (20M steps) is the only test of it.
+
+**Presets.** None of them is a proposed method.
+
+| Preset | = | Role | Baseline to compare with |
+|---|---|---|---|
+| `stream_q_2026_rotlog` | `stream_q_2026` + `rotation_log: true` | check that logging leaves training unchanged | `stream_q_2026` |
+| `stream_q_2026_lr10` | `stream_q_2026` + lr 3e-3 + log | step-size control (same training configuration as the 10× baseline of the governor study) | `stream_q_2026` |
+| `stream_q_nap_lr10` | `stream_q_2026_lr10` + `sphere: project` | negative control: removes the norm growth | `stream_q_2026_lr10` |
+| `stream_q_nap_lr10_dense` | `stream_q_nap_lr10` + `radius: dense` | step-size control of the projection: same lr, rotation rate R_init/R_dense as large | `stream_q_2026_lr10` |
+| `stream_q_nap`, `stream_ac_nap` | the 2026 preset + `sphere: project` | reference arm; unchanged since the screen, null there | the 2026 preset |
+
+Any other preset takes the keys with `--set agent.rotation_log=true` or
+`--set agent.sphere=project`. Predictions for the next screen, each falsifiable:
+`stream_q_2026_rotlog` − `stream_q_2026` is zero (a resolved difference on any task means the
+log is not only a log); `stream_q_nap_lr10` loses to `stream_q_2026_lr10` on Breakout by more than 1.5;
+`stream_q_nap_lr10_dense` − `stream_q_2026_lr10` on Breakout lies in [−1.0, +0.3] and is at
+least 1.5 above `stream_q_nap_lr10`; the last-layer `_norm_ratio` of `stream_q_2026_lr10` at
+81,920 steps is at least 2 on every task. If `stream_q_nap_lr10` shows no loss on any MinAtar
+game, the reading above is wrong.
+
+**Not covered:** the gradient-TD critics (their critic step does not go through
+`Agent.apply`), the batch baselines (`dqn1`, `sac1`, `ppo1`, `sac`), momentum buffers (not
+transported), and every actor–critic arm at 10× (not piloted).

@@ -144,7 +144,7 @@ class Agent:
       for one estimator (``pi``, ``v``, ``q``).  ``gamma`` and ``lamda`` are filled in.
     * ``reward_center_eta`` / ``popart_beta``: value map (see core/signals.py).
     * ``rotation_log`` / ``sphere`` / ``sphere_kwargs``: per-layer rotation diagnostics and
-      the sphere stage (NaP projection, rotation servo) for LayerNorm layers; see
+      norm projection (NaP, a reference arm) for LayerNorm layers; see
       core/rotation.py.  They act in ``apply``, so on every estimator with an operator.
 
     Preprocessing config keys (all optional):
@@ -225,7 +225,7 @@ class Agent:
             params = [nets.init_net(k, self.nets[n], dtype=self.dtype) for k, n in zip(keys, names)]
             params = nets.apply_init_scheme(keys[-1], params, scheme, float(self.cfg.get("sparsity", 0.95)))
         state = dict(zip(names, params))
-        if self.rotation.mode is not None:   # radii (and with radius: dense, rescaled layers)
+        if self.rotation.active:   # reference radii (params change only with sphere: project and radius: dense)
             for n in self.ops:
                 state[n], state[n + "_rot"] = self.rotation.init(self.nets[n], state[n])
         state.update({n + "_opt": self.ops[n].init(state[n]) for n in self.ops})
@@ -284,12 +284,11 @@ class Agent:
             # A static, per-estimator XLA fusion boundary inside the compiled update.
             grad = jax.lax.optimization_barrier(t.grad) if name == self.gradient_barrier else t.grad
             params, opt, i = self.ops[name].update(state[name + "_opt"], state[name], grad, t.delta, t.reset, t.rho, t.extra)
-            if self.rotation.active:   # after stage 5: log the rotation, or keep LayerNorm layers on a sphere
-                params, z, rot, rinfo = self.rotation.step(name, self.nets[name], state.get(name + "_rot"), state[name], params, opt.z)
+            if self.rotation.active:   # after stage 5: log the rotation, or project LayerNorm layers to their radius
+                params, z, rinfo = self.rotation.step(name, self.nets[name], state[name + "_rot"], state[name], params, opt.z)
                 info.update(rinfo)
                 if self.rotation.mode is not None:
                     opt = opt._replace(z=z)
-                    state = dict(state, **{name + "_rot": rot})
             state = dict(state, **{name: params, name + "_opt": opt})
             info[name + "_step_size"], info[name + "_trace_l1"] = i["step_size"], i["trace_l1"]
         return state, info

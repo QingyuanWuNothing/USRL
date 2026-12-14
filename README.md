@@ -216,13 +216,15 @@ Rows use the exact preset names accepted by `usrl-run --method`. ✔ means the p
 | `stream_ac_2024` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `stream_ac_2026` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `stream_ac_nap` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
-| `stream_ac_servo` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `stream_c51_adam` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_dqn_adam` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_q_2024` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_q_2026` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `stream_q_2026_lr10` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `stream_q_2026_rotlog` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_q_nap` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
-| `stream_q_servo` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `stream_q_nap_lr10` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `stream_q_nap_lr10_dense` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_rac_2026` | × | × | × | ✔ | ✔ | × | × | × | ✔ |
 | `stream_sarsa_2024` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_sarsa_2026` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
@@ -234,8 +236,10 @@ Rows use the exact preset names accepted by `usrl-run --method`. ✔ means the p
 | `stream_q_2026`, `stream_sarsa_2026` | Stream Q(λ) / SARSA(λ), StreamingOptimizer, ERK sparse init 95% | official code, `2026` branch; arXiv v3 |
 | `stream_ac_2026` | Stream AC(λ), discrete and Gaussian | same |
 | `stream_rac_2026` | Stream-RAC (streaming SAC-like, no target net) | same |
-| `stream_q_nap`, `stream_ac_nap` | the 2026 recipe plus **Normalize-and-Project**: every LayerNorm layer is rescaled to its initial norm after each update. A published technique (Lyle et al. 2024) applied to streaming agents; not a new method | 2026 defaults; arXiv 2407.01800 for the projection (biases are kept here, removed in the paper) |
-| `stream_q_servo`, `stream_ac_servo` | the 2026 recipe plus the **rotation servo**: tangent update, retraction, and a clipped per-layer gain that holds the measured rotation per step at ω. **New and unvalidated**; mechanism novelty is thin (NaP, AdamP, Rotational Equilibrium, LARS), and in toy tests it matched plain projection while moving the weights 7–11× further on pure noise ([details](docs/unified_framework.md#28-optional-stage-6-layernorm-layers-on-a-sphere-corerotationpy)) | 2026 defaults; ω, `s_min`, `s_max` are untuned guesses |
+| `stream_q_nap`, `stream_ac_nap` | the 2026 recipe plus **Normalize-and-Project**: every LayerNorm layer is rescaled to its initial norm after each update. A published technique (Lyle et al. 2024) applied to streaming agents; **a reference arm, not a new method**. In the first GPU screen it did not differ from the 2026 preset on any available task ([details](docs/unified_framework.md#28-per-layer-rotation-diagnostic-and-norm-projection-as-a-reference-arm-corerotationpy)) | 2026 defaults; arXiv 2407.01800 for the projection (biases are kept here, removed in the paper) |
+| `stream_q_2026_rotlog` | `stream_q_2026` with the per-layer rotation log on (`rotation_log: true`). **Not a method**: a check that the diagnostic leaves training unchanged | 2026 defaults |
+| `stream_q_2026_lr10` | `stream_q_2026` at 10× its step size (lr 3e-3), rotation log on. **Not a method**: the step-size control of the two arms below | 2026 defaults except lr |
+| `stream_q_nap_lr10`, `stream_q_nap_lr10_dense` | `stream_q_2026_lr10` plus Normalize-and-Project at the initial radius / at the dense-init radius. **Controls, not methods, and unvalidated**: the first is a negative control (it removes the norm growth that the baseline shows at this step size), the second tells the projection from the rotation rate it fixes | as above |
 | `stream_q_2024`, `stream_sarsa_2024`, `stream_ac_2024` | ObGD (κ=2/3), per-layer sparse init 90%, time feature | official code, `2024` branch; arXiv v1/v2 |
 | `q_lambda_classic`, `ac_lambda_classic` | Q(λ)/AC(λ) without any Stream-X ingredient (2024 paper's classic baselines) | arXiv 2410.14606 v1 |
 | `iac` | **IAC**: AC(λ) by plain SGD, no Stream-X ingredient; default λ=0, step sizes 1e-4 | arXiv v3 App. E.1/E.4 |
@@ -302,14 +306,15 @@ tests/             components vs. NumPy ports of the official code; agent semant
                    `pytest -m smoke` runs every preset on every suite it supports
 ```
 
-32 of the 37 presets are configurations of five agent classes; a preset reads as a list
+34 of the 39 presets are configurations of five agent classes; a preset reads as a list
 of the framework's choices:
 
 | Preset | Agent | What distinguishes it in the YAML |
 |---|---|---|
 | `stream_q_2026` / `_2024` | `stream_q` | `act_first: true/false`, operator `streaming_v3` / `obgd` |
 | `stream_sarsa_*` | `stream_q` | `backup: sampled` |
-| `stream_q_nap` / `_servo`, `stream_ac_nap` / `_servo` | `stream_q` / `stream_ac` | the 2026 preset plus `sphere: project` / `sphere: servo` |
+| `stream_q_nap`, `stream_ac_nap` | `stream_q` / `stream_ac` | the 2026 preset plus `sphere: project` |
+| `stream_q_2026_rotlog`, `stream_q_2026_lr10`, `stream_q_nap_lr10`, `stream_q_nap_lr10_dense` | `stream_q` | the 2026 preset plus `rotation_log: true`; `_lr10`: `optimizer_kwargs.lr: 3.0e-3`; `nap_lr10`: `sphere: project`; `_dense`: `sphere_kwargs.radius: dense` |
 | `q_lambda_classic`, `q_learning` | `stream_q` | operator `sgd`, no normalization, dense init |
 | `intentional_q`, `aq_lambda`, `q_lambda_fsd` | `stream_q` | operator `intentional` / `aq_lambda` / `fsd` |
 | `stream_dqn_adam` | `stream_q` | operator `adam` with `error: clip` (= Smooth-L1), no trace |
@@ -360,13 +365,14 @@ Other one-line changes: `agent.backup=expected`, `agent.act_first=false`,
 `agent.trace_cut=before`, `agent.popart_beta=3e-4`, `agent.reward_center_eta=1.0`,
 `agent.entropy=ema`, `agent.q_optimizer=intentional` on `stream_rac_2026`.
 
-Per-layer rotation, on any preset built from the five agent classes
-([section 2.8](docs/unified_framework.md#28-optional-stage-6-layernorm-layers-on-a-sphere-corerotationpy)):
-`agent.rotation_log=true` only logs (per LayerNorm layer: `<e>_L<l>_norm`, `<e>_L<l>_rot`,
-`<e>_L<l>_radial` in `diagnostics.csv`; training is unchanged bit for bit), and
-`agent.sphere=project` (NaP), `tangent` or `servo` keeps those layers at a fixed norm, with
-`'agent.sphere_kwargs={omega: 3.0e-4, s_max: 10.0, transport_trace: true}'`.
-`sweeps/rotation_logging.yaml` is the logging-only sweep to run before trusting either arm.
+Per-layer rotation diagnostic, on any preset built from the five agent classes
+([section 2.8](docs/unified_framework.md#28-per-layer-rotation-diagnostic-and-norm-projection-as-a-reference-arm-corerotationpy)):
+`agent.rotation_log=true` only logs (per LayerNorm layer: `<e>_L<l>_norm`, `<e>_L<l>_norm_ratio`,
+`<e>_L<l>_rot`, `<e>_L<l>_radial` in `diagnostics.csv`; parameters and actions are unchanged
+bit for bit). `agent.sphere=project` is Normalize-and-Project, kept as a reference arm, with
+`'agent.sphere_kwargs={radius: dense, transport_trace: false}'`. The rotation servo and the
+`tangent` mode that this branch first proposed were removed after the first GPU screen; the
+section says why.
 
 **2. A new step-size rule: one function in `core/operator.py`.** A stage is
 `make(**kwargs) -> (init(params), apply(state, ctx))`; `ctx` holds the gradient `g`,

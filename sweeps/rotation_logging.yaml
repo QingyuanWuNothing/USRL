@@ -1,11 +1,15 @@
-# Step 0 of the rotation-servo study: LOGGING ONLY, no change to training.
-# Existing presets with per-layer diagnostics switched on: for every LayerNorm layer the
-# weight norm (<e>_L<l>_norm), the realized rotation per step (<e>_L<l>_rot, radians) and
-# the radial share of the update (<e>_L<l>_radial); see usrl/core/rotation.py.
-# Decision rule agreed for the method: it is dead if the layer norms grow by less than
-# about 1.5x AND the rotation per step drifts by less than about 2x over the run.
+# Per-layer rotation diagnostic on long streams: LOGGING ONLY for the first four presets.
+# For every LayerNorm layer: the weight norm (<e>_L<l>_norm), the norm in units of its
+# initial value (<e>_L<l>_norm_ratio), the realized rotation per step (<e>_L<l>_rot,
+# radians) and the radial share of the update (<e>_L<l>_radial); see usrl/core/rotation.py.
+# The last three presets are the 10x step-size control and its two projection arms
+# (docs/unified_framework.md, section 2.8); they already switch the log on.
+# This is the only test in the repo of the long-horizon question (does the norm growth,
+# i.e. the fall of the rotation per step, go on over millions of steps); the 81,920-step
+# screen cannot answer it.
 name: rotation_logging
-methods: [stream_q_2026, stream_ac_2026, stream_q_2024, stream_ac_2024]
+methods: [stream_q_2026, stream_ac_2026, stream_q_2024, stream_ac_2024,
+          stream_q_2026_lr10, stream_q_nap_lr10, stream_q_nap_lr10_dense]
 envs: configs/suites/gpu_minatar.yaml
 seeds: 0-9
 seeds_per_job: 10
