@@ -66,7 +66,7 @@ Reading the columns:
 - **Optimizer** has five distinct proposals, **signal normalization** four, **Bellman operator** four,
   **architecture** two, **objective** two, **credit assignment** one, **input normalization** one.
 - No published method proposes a new **exploration** rule or a new **memory** mechanism, so those columns are omitted;
-  the unvalidated `optimistic_sarsa` (§2.6.1) is the one exception in the code.
+  the unvalidated `optimistic_sarsa` and its redesign `directed_sarsa` (§2.6.1) are the exceptions in the code.
 - Each column is one pluggable component in Part 2: optimizer and credit assignment → the update operator
   (§2.3); Bellman operator and signal normalization → backup and value map (§2.2); objective and policy
   update → terms (§2.1); architecture and input normalization → estimator network and experience (§2.4).
@@ -202,7 +202,8 @@ A new method is one of three things:
 
 ### 2.6.1 A behaviour and memory extension: optimistic uncut SARSA(λ) (`optimistic_sarsa`)
 
-**Status: a new, unvalidated method**, not a replication. It is the only method here that
+**Status: a new, unvalidated method**, not a replication. **After its GPU screen it is kept as a
+diagnostic only; the method to screen is the redesign `directed_sarsa` at the end of this section.** It is the only method here that
 changes the *behaviour* and adds a *memory* mechanism, the two columns Part 1 omits.
 After the repairs listed below it is close to UBE / E3B-style optimism combined with
 SARSA(λ); the remaining claim is only the streaming combination.
@@ -246,6 +247,112 @@ estimator with the sampled backup and its own discount, and the behaviour is a n
 of two estimators. The u head is created outside `add` so that q's initialisation is
 identical to `stream_q`'s; the visit is counted in `next_action`, before a′ is chosen.
 
+#### After the GPU screen: epsilon-directed SARSA(λ) (`directed_sarsa`)
+
+**Status: new and unvalidated.** Everything below that is not the GPU table is a CPU pilot
+(few seeds, one machine); it motivates the design and proves nothing.
+
+**What the screen showed.** `optimistic_sarsa` against `stream_sarsa_2026`, 30 seeds, 81,920
+steps, mean return over the last 16,384 steps: 0 positive and 3 negative paired intervals
+(CartPole 868 → 263, Breakout 6.34 → 3.83, Acrobot −153 → −243), and a SpaceInvaders mean
+that rose while its SD went from 2.6 to 10.1.
+
+**What the pilots attribute it to** (8 seeds, same steps and metric, CPU):
+
+| Finding | Pilot numbers |
+|---|---|
+| The preset differs from the baseline in ε = 0 and the u head only. With the baseline's ε schedule restored, the `greedy` arm *is* the baseline. | CartPole: identical per seed (970.3). Also a unit test. |
+| ε = 0 alone reproduces the collapse; the bonus is not needed for it. | CartPole: baseline 970, `greedy` (ε = 0, no bonus) 137, `full` (the preset) 189; 6 of 8 seeds stuck at return ≈ 10 in both. |
+| The positive-looking means are the same confound. | Freeway: `greedy` 20.0 and `full` 21.3 against 18.0. SpaceInvaders at ε = 0: SD 9.5–9.7; with the schedule restored 19.0 ± 2.3 against 19.0 ± 1.6. |
+| A constant small ε does not repair it; the early random phase is what CartPole needs. | Baseline with `epsilon_start: 0.01`, 24 seeds: CartPole 412 against 909. |
+| The last-layer count carries no novelty information. | Bonus on never-visited observations ÷ bonus on visited ones ≈ 1.0–1.2 (a table gives ≈ 100); rank correlation with nearest-neighbour rarity −0.26 to 0.31; centring does not help. On fixed random Fourier features: ratio 6–17, rank correlation 0.96–0.98 (1 seed, 20k steps, synthetic "novel" points). |
+| β_u·u has no scale against q. | CartPole: spread of u across actions ≈ 0.01 against a q action gap ≈ 0.2; larger β_u is worse (β_u = 20: 310). |
+
+Two corrections to the original description follow. "Uncut traces" is not a difference from
+`stream_sarsa_2026`, which already has `trace_cut: none`. And the screen measured ε = 0, not
+propagated optimism: nothing in its table is evidence for or against the mechanism.
+
+**The redesign** changes block 4 only and keeps the baseline's ε schedule and q learner
+(`usrl/agents/directed_sarsa.py`, presets `directed_sarsa`, `directed_sarsa_local`):
+
+- **Fixed features**: ψ(o) = cos(W o + c)/‖cos(W o + c)‖ on the normalised observation o,
+  W ~ N(0, 1/(ℓ² d_o)), c ~ U[0, 2π), D = 128, drawn once from `rff_seed` and never trained.
+  The count cannot drift and u cannot be disturbed by the torso.
+- **Memory**: per action L_a⁻¹ (I/λ0 at the start, Sherman-Morrison on ψ(s_t));
+  b(s,a) = √(ψᵀL_a⁻¹ψ), read before the visit is counted.
+- **Estimator**: u(s,a) = u_init + w_a·ψ(s), w = 0 at the start;
+  δ_u = (1−γ_u)·√λ0·b(s_t,a_t) + γ_u·c·u(s′,a′) − u(s_t,a_t); plain step size `u_lr`,
+  accumulating trace γ_u·λ_u, reset at an episode end only. u and b never enter δ_q or the
+  reward scaler.
+- **Behaviour**: explore with the baseline's probability ε(t). Greedy branch: argmax q.
+  Exploratory branch: with probability η = `directed_fraction` take argmax_a u(s,a) (ties at
+  random), otherwise the baseline's uniform draw. a′ is the executed action, so both learners
+  are on-policy. argmax u is scale-free, so there is no bonus coefficient; once ε has decayed
+  to ε_end the policy is the baseline's.
+
+No step size or constant of the q learner changes, so there is no retuned-baseline
+explanation through q. The exploration schedule is the dimension in which a retuned baseline
+could imitate the method, so the controls are:
+
+| Control | How | Purpose |
+|---|---|---|
+| Identity | `directed_sarsa --set agent.directed_fraction=0` | Must equal `stream_sarsa_2026` per seed, exactly (unit test; checked through the runner on CartPole, 8 seeds). Any difference means the comparison is void. |
+| No propagation | `directed_sarsa_local` (`explore_score: b`) | argmax of the local bonus. If it matches `directed_sarsa`, the traced u head is unnecessary. |
+| Dose | `directed_sarsa --set agent.directed_fraction=0.25` | Effects should shrink with η and keep their sign. |
+| Retuned schedule | `stream_sarsa_2026 --set agent.epsilon_start=0.01` | No random phase and no directed exploration: is the effect merely "less uniform dithering"? |
+
+**Pilot results** (CPU, 24 seeds 0–23, 81,920 steps, the screen's metric; Δ is paired against
+`stream_sarsa_2026` with a 95% bootstrap interval; no multiplicity correction):
+
+| Arm | Acrobot | CartPole | MountainCar |
+|---|---|---|---|
+| `stream_sarsa_2026` | −155 ± 40 | 909 ± 132 | −617 ± 371 |
+| `directed_sarsa` (η = 1) | −120 ± 13, Δ +35 [+21, +54] | 797 ± 179, Δ −111 [−210, −17] | −613, Δ +4 [−236, +234] |
+| η = 0.5 | Δ +17 [−7, +40] | Δ −88 [−171, −8] | Δ +139 [−55, +331] |
+| η = 0.25 | Δ +4 [−23, +29] | Δ −15 [−96, +65] | Δ −10 |
+| `directed_sarsa_local` (b) | −157, Δ −2 [−23, +19] | 904, Δ −66 [−180, +26] (8 seeds) | −577, Δ +124 [−278, +514] (8 seeds) |
+| baseline, `epsilon_start: 0.01` | −157 ± 71, Δ −2 [−35, +30] | 412 ± 423, Δ −497 [−663, −315] | not run |
+| baseline with repeated exploratory actions (scratch control, repeat probability 0.9) | −146, Δ +9 [−19, +39] | not run | not run |
+
+Smaller pilots (CPU, seeds 0–7, 81,920 steps): Breakout-MinAtar `directed_sarsa` 5.83 ± 0.84
+against 5.92 ± 0.58 (Δ −0.09 [−0.77, +0.56]; the old preset lost 2.5 on the GPU);
+SpaceInvaders-MinAtar 20.5 ± 3.8 against 19.0 ± 1.6 (Δ +1.5 [−1.0, +4.3]). Freeway, Asterix
+and Seaquest were not run.
+
+Deep exploration, the case the idea was designed for and the screen does not contain
+(CPU, BSuite/DeepSea-bsuite at size 8, 16 seeds, 40,000 steps, mean return over the last 8,000
+steps; `sweeps/directed_deepsea.yaml`):
+
+| Arm | Return | Seeds at the optimum (> 0.9) | Δ vs baseline |
+|---|---|---|---|
+| `stream_sarsa_2026` | 0.06 ± 0.24 | 1 / 16 | |
+| `directed_sarsa` | 0.55 ± 0.51 | 9 / 16 | +0.49 [+0.19, +0.74] |
+| `directed_sarsa_local` | 0.17 ± 0.37 | 3 / 16 | +0.11 [−0.01, +0.28] |
+
+`directed_sarsa` minus `directed_sarsa_local`: +0.38 [+0.03, +0.68]. Seven baseline seeds reach
+the goal at least once (median first time: step 1,592) but only one keeps it; with directed
+exploration 15 reach it (median step 264).
+
+Reading: on Acrobot the gain survives the three controls that could explain it more simply
+(local bonus, no random phase, temporally persistent random actions), so in the pilot it
+comes from propagated novelty. It is a learning-speed effect: during the first 4,096 steps
+the mean return is −474 against −978, and the baseline is still improving at the end of the
+run, so the gap should shrink at longer horizons. On CartPole the same exploration costs
+return (mean over steps 16k–32k: 470 against 700) and the cost grows with η. On MountainCar
+directed exploration reaches the goal within the first 4,096 steps (−843 against −1000) but
+q does not hold on to it and the final window is unchanged. **On the screen's tasks the pilot
+outcome is a trade, not an improvement; this is not a candidate default.** The DeepSea pilot
+is the only place where the mechanism shows a large effect, on a task chosen to need it. The
+method's purpose is to test, with the confound removed, whether propagated novelty helps a
+streaming learner at all.
+
+Unverified: every default (`u_lr`, ℓ, D, γ_u, λ0) is a first guess with no sweep; the RFF
+length scale on MinAtar/Atari observations rests on a back-of-envelope argument; W is the
+same for every seed, so seed variance excludes feature-draw variance; ψ depends on the
+running observation normaliser, which moves early; the cause of the CartPole loss was not
+established; and deep exploration was piloted at DeepSea size 8 only; a larger size needs a `size`
+argument in `usrl/envs/extra_suites.py`.
+
 ### 2.7 The framework in the code
 
 | Framework | Code |
@@ -258,7 +365,7 @@ identical to `stream_q`'s; the visit is counted in `next_action`, before a′ is
 
 `Agent.update` in `core/agent.py` is the single template that runs these in order for
 every streaming method. Six agent classes fill in the hooks: `stream_q` (+ `stream_c51`,
-`optimistic_sarsa`), `stream_ac`, the Q-critic family (`stream_rac`, `avg`, `s2ac`), and the gradient-TD
+`optimistic_sarsa`, `directed_sarsa`), `stream_ac`, the Q-critic family (`stream_rac`, `avg`, `s2ac`), and the gradient-TD
 critics (`stream_qrc`, `stream_arc`).
 
 What sits outside, and why:

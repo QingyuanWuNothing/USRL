@@ -1,3 +1,12 @@
+# STATUS AFTER THE GPU SCREEN: kept as a DIAGNOSTIC, not to be screened as a method.  The
+# settings below are unchanged; what changed is what this preset is for.  On 30 seeds x 81,920
+# steps it had 0 wins and 3 losses against stream_sarsa_2026 (CartPole, Breakout, Acrobot).
+# CPU pilots attribute the losses to epsilon = 0 rather than to the bonus:
+#   --set agent.arm=greedy                                           epsilon 0, no bonus: collapses the same way
+#   --set agent.arm=greedy agent.epsilon_start=1.0 agent.epsilon_end=0.01   is stream_sarsa_2026
+#   --set agent.epsilon_start=1.0 agent.epsilon_end=0.01             the bonus with the baseline's schedule
+# The redesign is configs/methods/directed_sarsa.yaml; see docs/unified_framework.md 2.6.1.
+#
 # Optimistic uncut SARSA(lambda) -- a NEW, UNVALIDATED method (idea crossover-4), not a
 # replication.  Stream SARSA(lambda) 2026 plus a traced uncertainty-value head u driven by a
 # dedicated last-layer count statistic; the agent acts greedily on q + beta_u*max(u, 0)

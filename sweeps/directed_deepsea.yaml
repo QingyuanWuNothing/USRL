@@ -1,0 +1,19 @@
+# Deep-exploration check of epsilon-directed SARSA(lambda) (docs/unified_framework.md 2.6.1):
+# the task the idea was designed for and the GPU screen does not contain.  Three arms on the
+# same seeds: the baseline, the method, and its no-propagation control (argmax of the local
+# bonus).  The identity control is
+#   usrl-run --method directed_sarsa --set agent.directed_fraction=0   (= stream_sarsa_2026 per seed)
+# CPU pilot (16 seeds, 40,000 steps, mean return over the last 8,000 steps; not proof):
+#   stream_sarsa_2026 0.06 (1/16 seeds solve), directed_sarsa 0.55 (9/16),
+#   directed_sarsa_local 0.17 (3/16).
+# Dead if directed_sarsa does not beat both other arms here.
+# Limitation: BSuite/DeepSea-bsuite is built with gymnax's default size (8); a larger size
+# needs a `size` argument in usrl/envs/extra_suites.py first.
+name: directed_deepsea
+methods: [stream_sarsa_2026, directed_sarsa, directed_sarsa_local]
+envs: [BSuite/DeepSea-bsuite]
+seeds: 0-29
+seeds_per_job: 30
+total_steps: 81920
+out: results
+slurm: {time: "01:00:00", cpus_per_task: 2, mem: 4G, setup: ["source .venv/bin/activate"]}

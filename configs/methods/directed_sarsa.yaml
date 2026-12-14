@@ -1,0 +1,65 @@
+# Epsilon-directed SARSA(lambda) -- a NEW, UNVALIDATED method, not a replication.  It is the
+# redesign of the `optimistic_sarsa` idea after its GPU screen (0 wins, 3 losses, traced to
+# epsilon = 0 and to a count statistic on learned features; docs/unified_framework.md 2.6.1).
+# stream_sarsa_2026 with one change: when the epsilon branch fires, the exploratory action is
+# argmax_a u(s, a), an uncertainty value learned by on-policy TD(lambda) on FIXED random
+# Fourier features of the normalised observation, instead of a uniform draw.  The greedy
+# branch, the epsilon schedule and every q setting are the baseline's; u never enters q's
+# target or the reward scaler.
+# Controls (run them with it):
+#   --set agent.directed_fraction=0       must equal stream_sarsa_2026 per seed (identity)
+#   directed_sarsa_local                  argmax of the local bonus b: no propagation through time
+#   --set agent.directed_fraction=0.25    dose arm
+#   stream_sarsa_2026 --set agent.epsilon_start=0.01    retuned schedule, no directed exploration
+# CPU pilots only: on classic control (24 seeds, 81,920 steps) a trade, not an improvement --
+# Acrobot up, CartPole down, MountainCar null; on DeepSea size 8 (16 seeds, 40k steps) 9/16
+# seeds solve against 1/16 (sweeps/directed_deepsea.yaml).  Nothing here is validated.
+agent: directed_sarsa
+source: "new method; every q setting copied from stream_sarsa_2026; see usrl/agents/directed_sarsa.py"
+common:
+  backup: sampled         # SARSA: a' is chosen first and used in the target
+  trace_cut: none
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: streaming_v3
+  optimizer_kwargs: {lr: 3.0e-4, outer: {beta: 0.99995}}
+  init: sparse_2026
+  sparsity: 0.95
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  exploration_fraction: 0.2
+  reward_scaling: "2026"
+  bootstrap_on_truncation: true
+  # ---- the only additions to stream_sarsa_2026 (first guesses, none tuned) ----
+  directed_fraction: 1.0    # eta: share of epsilon-branch actions that are directed; 0 = stream_sarsa_2026 per seed
+  explore_score: u          # u = propagated uncertainty value; b = local bonus only (no propagation)
+  rff_dim: 128
+  rff_lengthscale: 1.0
+  rff_seed: 0
+  lam0: 1.0
+  gamma_u: 0.99
+  u_lr: 0.1                 # plain SGD on fixed unit-norm features; u_lamda defaults to lamda
+  u_init: 1.0
+suites:
+  classic:
+    envs:
+      CartPole-v1: {agent: {gradient_barrier: q}}
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  atari:
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, obs_norm_shared_axis: 0}
+    total_steps: 50000000
+    x64: false   # official Atari scripts use float64; pass --set x64=true for exact dtype parity (~3x slower)
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
