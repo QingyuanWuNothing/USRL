@@ -35,7 +35,7 @@ import jax.numpy as jnp
 from .. import nets
 from ..config import num
 from ..core.agent import Signal, Term, register_agent
-from ..core.operator import from_preset
+from ..core.operator import PRESETS, from_preset
 from .q import StreamC51, StreamQ, c51_project
 
 tmap = jax.tree_util.tree_map
@@ -74,7 +74,15 @@ class StreamQC51Aux(StreamQ):
       away, so the strength of the auxiliary task is ``aux_optimizer_kwargs.lr``;
       ``aux_weight`` only matters through Adam's ε, and 0 switches the task off.
     * ``aux_mode: extra``: ``-aux_weight·∇L`` in the traced operator's ``extra`` slot
-      (kept for the ablation; see the caveats above).
+      (kept for the ablation; see the caveats above).  It is rejected when the traced
+      operator has an INNER stage (e.g. ``fsd``): that stage's per-weight scale is built
+      from the scalar head's gradient only, so it is zero on the auxiliary head and the
+      head would never learn.
+
+    Initialization: the torso and the scalar head are initialized exactly as ``stream_q``
+    initializes them from the same key (same sparsity budget), so ``aux_weight: 0``
+    reproduces ``stream_q`` from ``init`` onwards.  The auxiliary head keeps the weights
+    the joint two-head initialization gives it.
     """
 
     def __init__(self, cfg, spec):
@@ -84,7 +92,16 @@ class StreamQC51Aux(StreamQ):
         self.aux_mode = cfg.get("aux_mode", "separate")
         if self.aux_mode not in ("separate", "extra"):
             raise ValueError(f"unknown aux_mode {self.aux_mode!r}")
+        if self.aux_mode == "extra":
+            name = cfg.get("q_optimizer", cfg.get("optimizer", "streaming_v3"))
+            kw = {**cfg.get("optimizer_kwargs", {}), **cfg.get("q_optimizer_kwargs", {})}
+            if kw.get("inner", PRESETS.get(name, {}).get("inner")) is not None:
+                raise ValueError(
+                    f"aux_mode 'extra' cannot be used with optimizer {name!r}: its INNER scale is built from "
+                    "the scalar head's gradient and is zero on the auxiliary head, which would never learn; "
+                    "use aux_mode 'separate'")
         super().__init__(cfg, spec)
+        self._scalar_ref = StreamQ(cfg, spec)   # only its init is used
         self.atoms = jnp.linspace(self.v_min, self.v_max, self.n_atoms, dtype=self.dtype)
         if self.aux_mode == "separate":
             kw = {**cfg.get("aux_optimizer_kwargs", {}), "lamda": 0.0}
@@ -93,10 +110,13 @@ class StreamQC51Aux(StreamQ):
     def q_heads(self):
         return [self.spec.n_actions, self.spec.n_actions * self.n_atoms]
 
-    def init_extra(self, state):
-        state = super().init_extra(state)
+    def init_learner(self, key):
+        state = super().init_learner(key)
+        ref = self._scalar_ref.init_learner(key)["q"]   # stream_q's torso and scalar head
+        q = {"torso": ref["torso"], "heads": [ref["heads"][0], state["q"]["heads"][1]]}
+        state = dict(state, q=q, q_opt=self.ops["q"].init(q))
         if self.aux_mode == "separate":
-            state = dict(state, q_aux_opt=self.aux_op.init(state["q"]))
+            state = dict(state, q_aux_opt=self.aux_op.init(q))
         return state
 
     def aux_logits(self, params, obs):

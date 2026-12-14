@@ -463,20 +463,40 @@ def _strip_aux(agent_state):
 AUX = dict(PLAIN, n_atoms=7, v_min=-2.0, v_max=2.0, gamma=0.9, lamda=0.8, epsilon_start=0.3, epsilon_end=0.3)
 
 
-@pytest.mark.parametrize("mode", ["separate", "extra"])
-@pytest.mark.parametrize("optimizer,kwargs", [("streaming_v3", {"lr": 3e-3}), ("obgd", {"lr": 1.0}), ("fsd", {"lr": 1e-3})])
+@pytest.mark.parametrize("mode,optimizer,kwargs", [
+    ("separate", "streaming_v3", {"lr": 3e-3}), ("separate", "obgd", {"lr": 1.0}), ("separate", "fsd", {"lr": 1e-3}),
+    ("extra", "streaming_v3", {"lr": 3e-3}), ("extra", "obgd", {"lr": 1.0})])
 @pytest.mark.parametrize("act_first", [True, False])
 def test_aux_weight_zero_is_stream_q_exactly(mode, optimizer, kwargs, act_first):
     cfg = dict(AUX, optimizer=optimizer, optimizer_kwargs=kwargs, act_first=act_first)
     aux = make_agent("stream_q_c51aux", dict(cfg, aux_weight=0.0, aux_mode=mode), SPEC)
     ref = make_agent("stream_q", cfg, SPEC)
     st = aux.init(jax.random.PRNGKey(0))
+    ref_st = ref.init(jax.random.PRNGKey(0))                                # an independent stream_q init
+    _assert_trees_equal(_strip_aux(st)["q"], ref_st["q"])                   # same torso and scalar head
     stream = _stream(60, seed=2)
     new, _ = _run(aux, stream, st)
-    old, _ = _run(ref, stream, _strip_aux(st))
+    old, _ = _run(ref, stream, ref_st)
     _assert_trees_equal(_strip_aux(new)["q"], old["q"])                     # bit for bit
     _assert_trees_equal(_strip_aux(new)["q_opt"].z, old["q_opt"].z)
     _assert_trees_equal(new["q"]["heads"][1], st["q"]["heads"][1])          # the auxiliary head never moved
+
+
+@pytest.mark.parametrize("init", ["sparse_2026", "sparse_2024", "dense"])
+def test_aux_head_does_not_change_the_scalar_networks_init(init):
+    """The sparsity budget of sparse_2026 is shared over all layers of an agent; the
+    auxiliary head must not take part in the scalar network's share."""
+    cfg = dict(AUX, init=init, hidden=[32, 32])
+    aux = make_agent("stream_q_c51aux", cfg, SPEC).init(jax.random.PRNGKey(3))
+    ref = make_agent("stream_q", cfg, SPEC).init(jax.random.PRNGKey(3))
+    _assert_trees_equal(_strip_aux(aux)["q"], ref["q"])
+
+
+def test_aux_mode_extra_rejects_an_inner_scale():
+    """Under fsd the INNER scale is zero on the auxiliary head, which would freeze it."""
+    with pytest.raises(ValueError, match="aux_mode 'extra'"):
+        make_agent("stream_q_c51aux", dict(AUX, aux_mode="extra", optimizer="fsd"), SPEC)
+    make_agent("stream_q_c51aux", dict(AUX, aux_mode="separate", optimizer="fsd"), SPEC)
 
 
 @pytest.mark.parametrize("mode", ["separate", "extra"])
