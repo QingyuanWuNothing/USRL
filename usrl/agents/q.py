@@ -17,7 +17,8 @@ and PopArt variants.  They differ only in configuration:
 * ``epsilon_start``, ``epsilon_end``, ``exploration_fraction``, ``total_steps``.
 * ``value_link: logistic`` (+ ``v_min``, ``v_max``): the head's output f is read through
   v = v_min + (v_max - v_min)·sigmoid(f); actions and bootstraps use v, the trace follows
-  ∇f and the signal is δ/(v_max - v_min)  (core/signals.py).
+  ∇f and the signal is δ/(v_max - v_min).  ``value_link: tanh``: v = c + h·tanh(f/h) with
+  the signal δ in value units (unit slope at the centre; core/signals.py).
 
 ``stream_c51`` replaces the scalar TD error by a categorical cross-entropy loss.
 """

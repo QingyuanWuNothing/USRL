@@ -1,23 +1,21 @@
-"""The "bounded-link critic" arms: (a) logistic TD(λ) (``value_link: logistic``),
-(b) Stream Q(λ) with an untraced C51 auxiliary head, (c) budgeted shift-trace C51(λ).
+"""Bounded value links for Stream Q(λ): ``value_link: logistic`` (canonical-link TD(λ), kept
+as a diagnostic) and ``value_link: tanh`` (the same link with unit slope and the signal in
+value units: the step-matched control).
 
-Tests named ``test_report_*`` are honesty tests: they MEASURE a known weakness and print
-the numbers (run with ``-rP`` or ``-s`` to see them).  They assert only that the
-measurement ran, not that the method looks good.
+History.  This file first covered three arms: (a) logistic TD(λ), (b) Stream Q(λ) with an
+untraced C51 auxiliary head, (c) budgeted shift-trace C51(λ).  After the 30-seed screen
+(b) and (c) were removed from the code base together with their tests; (a) stays, and the
+tests below add the step identity that explains its result and the tanh control.
 """
-
-import json
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import yaml
 
 from usrl.agents import EnvSpec, make_agent
-from usrl.agents.bounded_link import shift_direction
-from usrl.agents.q import c51_project
 from usrl.core import signals as S
-from usrl.core.operator import make_operator
 
 tmap = jax.tree_util.tree_map
 leaves = jax.tree_util.tree_leaves
@@ -38,11 +36,6 @@ def _run(agent, stream, state=None, seed=0):
         state, _, info = update(state, s, a, r, s2, term, False, jax.random.PRNGKey(i))
         infos.append(info)
     return state, infos
-
-
-def _assert_trees_equal(x, y):
-    for a, b in zip(leaves(x), leaves(y), strict=True):
-        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
 
 
 # ============================================================ (a) logistic TD(λ)
@@ -111,6 +104,9 @@ def test_value_link_is_rejected_where_it_is_not_implemented():
             make_agent(name, dict(LINK, **extra), SPEC).init(jax.random.PRNGKey(0))
     with pytest.raises(ValueError):
         make_agent("stream_q", dict(LINK, value_link="probit"), SPEC)
+    for name, extra in [("stream_c51", {}), ("stream_q", {"popart_beta": 0.1})]:
+        with pytest.raises(ValueError):
+            make_agent(name, dict(LINK, value_link="tanh", **extra), SPEC).init(jax.random.PRNGKey(0))
 
 
 CHAIN_GAMMA = 0.9
@@ -140,12 +136,13 @@ def _chain_values(ag, n, params):
     return jax.vmap(lambda o: ag.q(params, o)[0])(jnp.eye(n))
 
 
+@pytest.mark.parametrize("link,bound", [("logistic", 1.0), ("tanh", 4.0)])   # bound on |signal|: 1, or v_max - v_min
 @pytest.mark.parametrize("lamda", [0.8, 0.95])
-def test_logistic_td_lambda_fixed_point_is_the_expected_target(lamda):
+def test_linked_td_lambda_fixed_point_is_the_expected_target(lamda, link, bound):
     """Tabular chain, reward Bernoulli(0.2) on every step (mean 0.2, median 0), λ > 0, constant
     step size: the values, averaged over the second half of the run, are E[return]."""
     n, p, episodes = 5, 0.2, 20000
-    ag, st = _chain_agent("stream_q", n, value_link="logistic", v_min=-1.0, v_max=3.0, lamda=lamda, optimizer_kwargs={"lr": 0.5})
+    ag, st = _chain_agent("stream_q", n, value_link=link, v_min=-1.0, v_max=3.0, lamda=lamda, optimizer_kwargs={"lr": 0.5})
 
     np.testing.assert_allclose(_chain_values(ag, n, st["q"]), 1.0)   # starts at the midpoint of the support, far from the answer
 
@@ -157,397 +154,156 @@ def test_logistic_td_lambda_fixed_point_is_the_expected_target(lamda):
     _, (values, sig) = jax.jit(lambda st: jax.lax.scan(episode, st, jax.random.split(jax.random.PRNGKey(0), episodes)))(st)
     true = p * (1.0 - CHAIN_GAMMA ** (n - np.arange(n))) / (1.0 - CHAIN_GAMMA)
     mean = np.asarray(values[episodes // 2:].mean(0))
-    print(f"logistic TD({lamda}) chain: mean value {np.round(mean, 4)}, E[return] {np.round(true, 4)}, max |signal| {float(sig.max()):.3f}")
+    print(f"{link} TD({lamda}) chain: mean value {np.round(mean, 4)}, E[return] {np.round(true, 4)}, max |signal| {float(sig.max()):.3f}")
     np.testing.assert_allclose(mean, true, atol=0.03)
-    assert float(sig.max()) <= 1.0
+    assert float(sig.max()) <= bound
 
 
-# ============================================================ (c) shift-trace C51(λ)
+# ============================================================ the step identity under ObGD
+
+OBGD = dict(PLAIN, optimizer="obgd", optimizer_kwargs={"lr": 1.0, "glob": {"kappa": 2.0}}, gamma=0.9, lamda=0.0, act_first=False)
+S1, A1 = jnp.array([0.7, -1.3, 0.5, 1.2]), 1
 
 
-def test_shift_direction_sums():
-    rng = np.random.default_rng(0)
-    for k, dz in [(2, 1.0), (3, 0.5), (51, 0.02), (200, 0.1)]:
-        atoms = jnp.arange(k) * dz - 1.0
-        for trial in range(20):
-            m = rng.dirichlet(np.full(k, 0.3)) if trial else np.eye(k)[0]   # includes all mass on an end atom
-            sm = np.asarray(shift_direction(jnp.asarray(m), dz), np.float64)
-            assert abs(sm.sum()) < 1e-4 / dz * 1e-2 + 1e-5                         # no mass is created
-            np.testing.assert_allclose(sm @ np.asarray(atoms, np.float64), 1.0 - (m[0] + m[-1]) / 2.0, atol=2e-4)  # unit mean shift
-            assert np.abs(sm).sum() <= 2.0 / dz * (1 + 1e-5)                       # bounded cotangent
+def _one_terminal_step(cfg, params, r):
+    """Parameter change of one ObGD step on the terminal transition (S1, A1, r), from ``params``."""
+    ag = make_agent("stream_q", cfg, SPEC)
+    st = dict(ag.init(jax.random.PRNGKey(0)), q=params)
+    st2, _, info = ag.update(st, S1, A1, r, S1, True, False, jax.random.PRNGKey(1))
+    assert float(info["q_step_size"]) < 1.0, "the test needs ObGD's bound to be active"
+    return tmap(lambda new, old: new - old, st2["q"], params), ag
 
 
-def _projection_shift_fd(p, positions, atoms, h):
-    """Central finite difference, in a rigid shift ε, of the projection of mass ``p`` at ``positions`` + ε."""
-    proj = lambda eps: _project_points(p, positions + eps, atoms)
-    return (proj(h) - proj(-h)) / (2.0 * h)
+@pytest.mark.parametrize("lo,hi", [(-10.0, 10.0), (-40.0, 40.0), (-1.0, 3.0)])
+@pytest.mark.parametrize("delta", [0.6, -0.3])
+def test_logistic_step_under_obgd_is_the_linear_step_times_p_one_minus_p(lo, hi, delta):
+    """The finding of the 30-seed screen in one step.  With ObGD's bound active and the same
+    TD error δ = y - v (|δ| ≤ 1), the logistic link's parameter step is the identity link's
+    divided by R = v_max - v_min, and dv/df = R·p(1-p): the value moves by p(1-p) ≤ 1/4 of
+    the linear step, for every range."""
+    lin = make_agent("stream_q", OBGD, SPEC)
+    params = lin.init(jax.random.PRNGKey(0))["q"]
+    f0 = lin.q(params, S1)[A1]
+    step_lin, _ = _one_terminal_step(OBGD, params, float(f0 + delta))                      # y = r, so δ = delta
+
+    cfg = dict(OBGD, value_link="logistic", v_min=lo, v_max=hi)
+    v0 = make_agent("stream_q", cfg, SPEC).q(params, S1)[A1]
+    step_log, ag = _one_terminal_step(cfg, params, float(v0 + delta))                      # the same δ in value units
+    assert max(float(jnp.abs(e).max()) for e in leaves(step_lin)) > 1e-3     # the steps are far above that tolerance
+    for x, e in zip(leaves(step_log), leaves(step_lin), strict=True):
+        # atol: the step is a float32 difference of parameters, amplified here by R
+        np.testing.assert_allclose(np.asarray(x) * (hi - lo), np.asarray(e), rtol=2e-4, atol=2e-7 * (hi - lo))
+
+    p = jax.nn.sigmoid(f0)
+    slope = jax.grad(lambda f: S.link_value(ag, f))(f0)
+    np.testing.assert_allclose(slope, (hi - lo) * p * (1.0 - p), rtol=1e-5)
+    assert float(slope) / (hi - lo) <= 0.25 + 1e-6          # value step / linear value step, to first order
 
 
-def _project_points(p, positions, atoms):
-    """Reference C51 projection of point masses (float64, independent of c51_project)."""
-    k, dz = len(atoms), atoms[1] - atoms[0]
-    b = (np.clip(positions, atoms[0], atoms[-1]) - atoms[0]) / dz
-    lo = np.clip(np.floor(b).astype(int), 0, k - 1)
-    hi = np.clip(lo + 1, 0, k - 1)
-    out = np.zeros(k)
-    np.add.at(out, lo, p * (1.0 - (b - lo)))
-    np.add.at(out, hi, p * (b - lo))
-    return out
+@pytest.mark.parametrize("lo,hi", [(-10.0, 10.0), (-1.0, 3.0)])
+def test_tanh_step_under_obgd_is_the_linear_step_at_the_centre(lo, hi):
+    """The control: with the same δ the tanh link's parameter step IS the identity link's,
+    and dv/df = 1 - ((v-c)/h)², which is 1 at the centre of the range."""
+    lin = make_agent("stream_q", OBGD, SPEC)
+    params = lin.init(jax.random.PRNGKey(0))["q"]
+    f0 = lin.q(params, S1)[A1]
+    step_lin, _ = _one_terminal_step(OBGD, params, float(f0 + 0.6))
+    cfg = dict(OBGD, value_link="tanh", v_min=lo, v_max=hi)
+    v0 = make_agent("stream_q", cfg, SPEC).q(params, S1)[A1]
+    step_tanh, ag = _one_terminal_step(cfg, params, float(v0 + 0.6))
+    for x, e in zip(leaves(step_tanh), leaves(step_lin), strict=True):
+        np.testing.assert_allclose(x, e, rtol=2e-4, atol=1e-7)
+    c, h = 0.5 * (hi + lo), 0.5 * (hi - lo)
+    slope = jax.grad(lambda f: S.link_value(ag, f))
+    np.testing.assert_allclose(slope(f0), 1.0 - jnp.square((v0 - c) / h), rtol=1e-5)
+    np.testing.assert_allclose(slope(0.0), 1.0, rtol=1e-6)
+    np.testing.assert_allclose(S.link_value(ag, 0.0), c, atol=1e-6)
 
 
-def test_reference_projection_agrees_with_c51_project():
-    atoms = np.linspace(-1.0, 2.0, 16)
-    p = np.random.default_rng(1).dirichlet(np.ones(16))
-    ours = _project_points(p, 0.37 + 0.9 * atoms, atoms)
-    theirs = c51_project(jnp.asarray(p, jnp.float32), 0.37, 0.9, jnp.asarray(atoms, jnp.float32), -1.0, 2.0)
-    np.testing.assert_allclose(ours, theirs, atol=1e-5)
+# ============================================================ the tanh link
 
 
-def test_shift_direction_is_the_symmetric_derivative_of_the_projection_on_the_atoms():
-    """Where it is defined: a distribution that sits ON the atoms, shifted rigidly by less
-    than one spacing.  Includes mass on both end atoms (which cannot move outward)."""
-    rng = np.random.default_rng(2)
-    for k in (2, 5, 21):
-        atoms = np.linspace(0.0, 1.0, k)
-        dz = atoms[1] - atoms[0]
-        for _ in range(10):
-            m = rng.dirichlet(np.full(k, 0.5))
-            for h in (0.5 * dz, 0.01 * dz):   # the projection is piecewise linear, so any h < dz gives the same value
-                fd = _projection_shift_fd(m, atoms, atoms, h)
-                np.testing.assert_allclose(shift_direction(jnp.asarray(m, jnp.float32), float(dz)), fd, atol=2e-4 / dz)
+def test_tanh_link_is_bounded_and_is_the_logistic_link_at_unit_slope():
+    lo, hi = -1.0, 3.0
+    tanh = make_agent("stream_q", dict(PLAIN, value_link="tanh", v_min=lo, v_max=hi), SPEC)
+    logi = make_agent("stream_q", dict(PLAIN, value_link="logistic", v_min=lo, v_max=hi), SPEC)
+    f = jnp.linspace(-50.0, 50.0, 401)
+    v = S.link_value(tanh, f)
+    assert float(v.min()) >= lo and float(v.max()) <= hi
+    np.testing.assert_allclose(v, S.link_value(logi, 4.0 * f / (hi - lo)), rtol=1e-5, atol=1e-5)
+    assert S.link_kind(tanh) == "tanh" and S.link_kind(logi) == "logistic"
+    assert S.link_kind(make_agent("stream_q", PLAIN, SPEC)) is None
 
 
-def test_report_shift_direction_off_the_atoms():
-    """HONESTY: for a target between atoms (the generic case, r + γ·b is off the grid) the
-    projection is differentiable and its derivative is NOT S m.  Only the mean response agrees."""
-    atoms = np.linspace(0.0, 1.0, 11)
-    dz = atoms[1] - atoms[0]
-    rows = []
-    for frac in (0.0, 0.1, 0.25, 0.5):
-        pos = np.array([atoms[4] + frac * dz])
-        m = _project_points(np.ones(1), pos, atoms)
-        true = _projection_shift_fd(np.ones(1), pos, atoms, 1e-3 * dz) if frac else _projection_shift_fd(np.ones(1), pos, atoms, 0.5 * dz)
-        sm = np.asarray(shift_direction(jnp.asarray(m, jnp.float32), float(dz)), np.float64)
-        rows.append((frac, np.abs(sm - true).sum() * dz, sm @ atoms, true @ atoms))
-        np.testing.assert_allclose(sm @ atoms, true @ atoms, atol=1e-4)   # both shift the mean at unit rate
-    print("point mass at atom + frac*D: frac, ||S m - d Proj/d shift||_1 * D, mean response of S m, of the true derivative")
-    for row in rows:
-        print("  frac %.2f   l1 gap %.3f   %.3f   %.3f" % row)
-    assert rows[0][1] < 1e-4 and rows[-1][1] > 0.5   # exact on the atoms, a different vector halfway between them
-
-
-def test_past_only_operator_step():
-    """The operator extension used by the shift trace: u = δ·ρ·γλ·z_old + extra; z ← κ·ρ·γλ·z_old + g."""
-    rng = np.random.default_rng(0)
-    gamma, lamda, lr = 0.9, 0.8, 0.1
-    op = make_operator(gamma=gamma, lamda=lamda, lr=lr)
-    p = {"w": jnp.asarray(rng.normal(size=5), jnp.float32)}
-    st, z, ref = op.init(p), np.zeros(5), np.asarray(p["w"], np.float64)
-    for _ in range(30):
-        g, x = rng.normal(size=5), rng.normal(size=5)
-        d, rho, kappa, reset = rng.normal(), float(rng.random() < 0.8), rng.uniform(0.2, 1.0), bool(rng.random() < 0.1)
-        p, st, info = op.update(st, p, {"w": jnp.asarray(g, jnp.float32)}, d, reset, rho, {"w": jnp.asarray(x, jnp.float32)}, jnp.asarray(kappa, jnp.float32))
-        ref = ref + lr * (d * rho * gamma * lamda * z + x)
-        np.testing.assert_allclose(float(info["trace_l1"]), np.abs(rho * gamma * lamda * z).sum(), rtol=1e-4, atol=1e-6)
-        z = (kappa * rho * gamma * lamda * z + g) * (0.0 if reset else 1.0)
-        np.testing.assert_allclose(p["w"], ref, rtol=1e-4, atol=1e-5)
-        np.testing.assert_allclose(st.z["w"], z, rtol=1e-4, atol=1e-6)
-
-
-C51 = dict(PLAIN, n_atoms=11, v_min=-1.0, v_max=1.0, gamma=0.9, act_first=False,
-           optimizer="adam", optimizer_kwargs={"lr": 1e-2, "momentum": 0.9})
-
-
-@pytest.mark.parametrize("off", [{"lamda": 0.0}, {"shift_clip": 0.0}])
-@pytest.mark.parametrize("trace_cut", ["none", "before", "after"])
-def test_shift_c51_without_trace_or_clip_is_stream_c51_exactly(off, trace_cut):
-    stream = _stream(80, seed=1)
-    cfg = dict(C51, trace_cut=trace_cut, epsilon_start=0.5, epsilon_end=0.5)
-    ref, ref_infos = _run(make_agent("stream_c51", cfg, SPEC), stream)
-    new, new_infos = _run(make_agent("shift_c51", {"lamda": 0.8, "shift_clip": 1.0, "shift_budget": 5.0, **cfg, **off}, SPEC), stream)
-    _assert_trees_equal(ref["q"], new["q"])                                 # bit for bit
-    np.testing.assert_array_equal([float(i["abs_td"]) for i in ref_infos], [float(i["abs_td"]) for i in new_infos])
-    # and the trace does act once both are on
-    on, _ = _run(make_agent("shift_c51", {"lamda": 0.8, "shift_clip": 1.0, "shift_budget": 5.0, **cfg}, SPEC), stream)
-    assert max(float(jnp.abs(a - b).max()) for a, b in zip(leaves(ref["q"]), leaves(on["q"]))) > 1e-4
-
-
-def test_shift_c51_terms_follow_the_stated_update():
-    """One step from a nonzero trace, against the formulas written out by hand (SGD)."""
-    lr, gl, c_s, big_b = 0.1, 0.9 * 0.8, 1.0, 3.0
-    cfg = dict(C51, optimizer="sgd", optimizer_kwargs={"lr": lr}, lamda=0.8, shift_clip=c_s, shift_budget=big_b, trace_cut="none")
-    ag = make_agent("shift_c51", cfg, SPEC)
-    st, _ = _run(ag, _stream(5, seed=4, p_term=0.0))
-    z_old, w = st["q_opt"].z, st["q"]
-    assert sum(float(jnp.abs(x).sum()) for x in leaves(z_old)) > 0
-    s, a, r, s2 = jnp.array([0.1, -0.3, 0.5, 0.2]), 2, 0.4, jnp.array([0.4, 0.1, -0.2, 0.3])
-    dz = 2.0 / 10
-    m = ag.target(w, r, s2, 1.0)
-    logit = lambda p: ag.logits(p, s)[a]
-    g_loss = jax.grad(lambda p: -jnp.sum(m * jax.nn.log_softmax(logit(p))))(w)
-    e = jax.grad(lambda p: jnp.sum(shift_direction(m, dz) * logit(p)))(w)
-    delta = (m - jax.nn.softmax(logit(w))) @ ag.atoms
-    psi = jnp.clip(delta, -c_s * dz, c_s * dz)
-    st2, _, info = ag.update(st, s, a, r, s2, False, False, jax.random.PRNGKey(0))
-    for x, p, z, g in zip(leaves(st2["q"]), leaves(w), leaves(z_old), leaves(g_loss), strict=True):
-        np.testing.assert_allclose(x, p + lr * (psi * gl * z - g), rtol=1e-4, atol=1e-6)
-    for x, z, g in zip(leaves(st2["q_opt"].z), leaves(z_old), leaves(e), strict=True):
-        np.testing.assert_allclose(x, gl * (1.0 - jnp.abs(psi) / (big_b * dz)) * z + g, rtol=1e-4, atol=1e-6)
-    np.testing.assert_allclose(float(info["mean_td"]), float(delta), rtol=1e-4, atol=1e-6)
-    st3, _, _ = ag.update(st2, s, a, r, s2, True, False, jax.random.PRNGKey(0))      # reset at terminal
-    assert all(float(jnp.abs(x).sum()) == 0.0 for x in leaves(st3["q_opt"].z))
-
-
-def test_shift_c51_watkins_cut_drops_the_old_trace():
-    cfg = dict(C51, optimizer="sgd", optimizer_kwargs={"lr": 0.1}, lamda=0.8, trace_cut="before")
-    ag = make_agent("shift_c51", cfg, SPEC)
-    st, _ = _run(ag, _stream(5, seed=4, p_term=0.0))
-    s, a, r, s2 = jnp.array([0.1, -0.3, 0.5, 0.2]), 2, 0.4, jnp.array([0.4, 0.1, -0.2, 0.3])
-    cut = dict(st, last_nongreedy=jnp.asarray(True))
-    c51 = make_agent("stream_c51", dict(cfg, lamda=0.0), SPEC)   # (under sgd, stream_c51 would trace its loss gradient)
-    a_cut, _, _ = ag.update(cut, s, a, r, s2, False, False, jax.random.PRNGKey(0))
-    a_ref, _, _ = c51.update(cut, s, a, r, s2, False, False, jax.random.PRNGKey(0))
-    for x, y in zip(leaves(a_cut["q"]), leaves(a_ref["q"]), strict=True):   # exploratory action: a plain C51 step
-        np.testing.assert_allclose(x, y, rtol=1e-6, atol=1e-7)
-    a_keep, _, _ = ag.update(dict(st, last_nongreedy=jnp.asarray(False)), s, a, r, s2, False, False, jax.random.PRNGKey(0))
-    assert max(float(jnp.abs(x - y).max()) for x, y in zip(leaves(a_keep["q"]), leaves(a_ref["q"]))) > 1e-5
-
-
-def test_shift_c51_rejects_a_budget_below_the_clip():
-    with pytest.raises(ValueError):
-        make_agent("shift_c51", dict(C51, shift_clip=2.0, shift_budget=1.0), SPEC)
-
-
-def _credited_shift(budget, c_s, dz, gl, steps, seed):
-    """Run the operator's past-only step on a random stream in which visit t pushes the
-    unit vector e_t into the trace.  Parameter t then accumulates exactly the shifts credited
-    to visit t, so Σ_k |Δθ_t at step k| is 'the total absolute shift credited to one visit'.
-    The stream has random trace cuts and resets, and a random scale of the errors (how often
-    the clip binds)."""
-    rng = np.random.default_rng(seed)
-    op = make_operator(gamma=1.0, lamda=gl, lr=1.0)
-    psi = np.clip(rng.normal(size=steps) * rng.choice([0.3, 1.0, 10.0]) * dz, -c_s * dz, c_s * dz).astype(np.float32)
-    rho, reset = (rng.random(steps) > 0.05).astype(np.float32), rng.random(steps) < 0.02
-
-    def step(carry, x):
-        p, st, total = carry
-        t, psi, rho, reset = x
-        past = 1.0 - jnp.abs(psi) / (budget * dz)
-        new, st, _ = op.update(st, p, {"w": jax.nn.one_hot(t, steps)}, psi, reset, rho, None, past)
-        return (new, st, total + jnp.abs(new["w"] - p["w"])), None
-
-    p = {"w": jnp.zeros(steps)}
-    (_, _, total), _ = jax.lax.scan(step, (p, op.init(p), jnp.zeros(steps)), (jnp.arange(steps), psi, rho, reset))
-    return np.asarray(total)
-
-
-def test_budget_bounds_the_total_shift_credited_to_one_visit():
-    dz, gl, c_s, steps = 0.02, 0.99 * 0.95, 1.0, 300
-    worst = {}
-    for budget in (1.0, 2.0, 5.0):
-        worst[budget] = max(_credited_shift(budget, c_s, dz, gl, steps, seed).max() for seed in range(6))
-        assert worst[budget] <= gl * budget * dz * (1.0 + 1e-4), (budget, worst[budget])
-    unbudgeted = max(_credited_shift(float("inf"), c_s, dz, gl, steps, seed).max() for seed in range(6))
-    print(f"total |shift| credited to one visit, in units of D (gl = {gl:.4f}, c_s = 1): "
-          + ", ".join(f"B={b:g}: {w / dz:.3f} (bound {gl * b:.3f})" for b, w in worst.items())
-          + f"; no budget: {unbudgeted / dz:.2f} (bound c_s*gl/(1-gl) = {c_s * gl / (1 - gl):.2f})")
-    assert unbudgeted > gl * 5.0 * dz          # without the budget the credit grows with the horizon
-    assert unbudgeted <= c_s * dz * gl / (1.0 - gl) * (1.0 + 1e-4)
-
-
-def test_report_implied_target_is_not_a_distribution():
-    """HONESTY: the forward-view target of a visit is m + E·(S m) with E its accumulated
-    shift.  The budget bounds |E| <= γλ·B·D but not the sign of the entries."""
-    k, gl, budget = 51, 0.9 * 0.8, 5.0
-    dz = 1.0 / (k - 1)
-    e_max = gl * budget * dz
-    one_hot = jnp.eye(k)[20]
-    worst_case = float((one_hot + e_max * shift_direction(one_hot, dz)).min())
-    np.testing.assert_allclose(worst_case, -gl * budget / 2.0, rtol=1e-4)     # the proposal's own bound, attained
-    rng = np.random.default_rng(0)
-    rand = [float((m + e_max * shift_direction(m, dz)).min()) for m in jnp.asarray(rng.dirichlet(np.full(k, 0.1), 200), jnp.float32)]
-    smooth = jax.nn.softmax(-0.5 * jnp.square((jnp.arange(k) - 25.0) / 3.0))   # a Gaussian of width 3 atoms
-    smooth_min = float((smooth + e_max * shift_direction(smooth, dz)).min())
-
-    # the same quantity along real runs of the agent on the 20-state chain (tight support, 60 episodes)
-    n = 20
-    ag, st = _chain_agent("shift_c51", n, lamda=0.8, shift_clip=1.0, shift_budget=budget, n_atoms=k, v_min=0.0, v_max=1.0)
-    eye = jnp.eye(n)
-
-    def step(st, i):
-        r = jnp.where(i == n - 1, 1.0, 0.0)
-        m = ag.target(st["q"], r, eye[jnp.minimum(i + 1, n - 1)], jnp.where(i == n - 1, 0.0, 1.0))
-        st, info = _chain_step(ag, n, st, i, r)
-        return st, (m, info["mean_td"])
-
-    episode = jax.jit(lambda st: jax.lax.scan(step, st, jnp.arange(n)))
-    run_min, run_e, negative, visits = 0.0, 0.0, 0, 0
-    for _ in range(60):
-        st, (ms, deltas) = episode(st)
-        ms, psis = np.asarray(ms, np.float64), np.clip(np.asarray(deltas, np.float64), -dz, dz)
-        for t in range(n):
-            w, shift = gl, 0.0
-            for j in range(t + 1, n):
-                shift += w * psis[j]
-                w *= gl * (1.0 - abs(psis[j]) / (budget * dz))
-            implied = ms[t] + shift * np.asarray(shift_direction(jnp.asarray(ms[t]), dz), np.float64)
-            run_min, run_e = min(run_min, implied.min()), max(run_e, abs(shift))
-            negative, visits = negative + (implied.min() < -1e-6), visits + 1
-    print(f"implied target m + E*(S m), K = {k}, gl = {gl}, B = {budget:g}, |E| <= {e_max / dz:.2f} D")
-    print(f"  minimum entry: one-hot m at the budget {worst_case:.3f} (= -gl*B/2); random sparse m at the budget {min(rand):.3f}; "
-          f"Gaussian m (width 3 atoms) at the budget {smooth_min:.4f}")
-    print(f"  chain runs (60 episodes x {n} visits): minimum entry {run_min:.3f}, largest |E| {run_e / dz:.2f} D, "
-          f"visits with a negative entry {negative}/{visits}")
-    assert run_e <= e_max * (1.0 + 1e-6) and np.isfinite(run_min)
-
-
-def _episodes_to_threshold(name, max_episodes, tol=0.1, n=20, **kw):
-    """Episodes until q(s0) is within ``tol`` (relative) of its true value γ^(n-1) on the
-    deterministic chain with one terminal reward of 1; tabular logits, SGD with step 1."""
-    ag, st = _chain_agent(name, n, **kw)
-    true = CHAIN_GAMMA ** (n - 1 - np.arange(n))
-
-    @jax.jit
-    def episode(st):
-        st, info = jax.lax.scan(lambda st, i: _chain_step(ag, n, st, i, jnp.where(i == n - 1, 1.0, 0.0)), st, jnp.arange(n))
-        return st, _chain_values(ag, n, st["q"]), jnp.abs(st["q"]["heads"][0]["w"]).max(), info.get("shift_bind", jnp.zeros(n)).mean()
-
-    binds = []
-    for ep in range(1, max_episodes + 1):
-        st, q, max_logit, bind = episode(st)
-        binds.append(float(bind))
-        if abs(float(q[0]) - true[0]) <= tol * true[0]:
-            return ep, float(np.abs(np.asarray(q) - true).max()), float(max_logit), float(np.mean(binds))
-    return None, float(np.abs(np.asarray(q) - true).max()), float(max_logit), float(np.mean(binds))
-
-
-def test_report_chain_speedup_depends_on_the_support():
-    """HONESTY: episodes until q(s0) is within 10% on the 20-state chain (γ = 0.9, λ = 0.8,
-    c_s = 1, one seed, deterministic).  The return lies in [0, 1].  'tight' puts the reward
-    on the top atom; the wider supports have the same atom spacing (or the same atom count).
-    Every arm starts at the midpoint of its support (uniform distribution / f = 0)."""
-    cap = 6000
-    supports = [("tight [0,1], K=51", 0.0, 1.0, 51), ("wide [0,2], K=101", 0.0, 2.0, 101),
-                ("wide [-1,2], K=151", -1.0, 2.0, 151), ("wide [-1,2], K=51", -1.0, 2.0, 51)]
-    arms = [("C51(0)", "stream_c51", dict(lamda=0.0)), ("shift B=5", "shift_c51", dict(lamda=0.8, shift_clip=1.0, shift_budget=5.0)),
-            ("shift B=inf", "shift_c51", dict(lamda=0.8, shift_clip=1.0, shift_budget=float("inf"))),
-            # arm (a) on the same chain, same nominal step (1.0 on the pre-link output; not an equivalent step size)
-            ("logistic TD(0)", "stream_q", dict(value_link="logistic", lamda=0.0)),
-            ("logistic TD(0.8)", "stream_q", dict(value_link="logistic", lamda=0.8))]
-    table = {}
-    print(f"episodes to 10% at s0 (cap {cap}) | max error over states then | max |logit| | clip binding rate")
-    for label, lo, hi, k in supports:
-        for arm, name, kw in arms:
-            ep, err, max_logit, bind = _episodes_to_threshold(name, cap, v_min=lo, v_max=hi, n_atoms=k, **kw)
-            table[label, arm] = ep
-            print(f"  {label:20s} {arm:17s} {str(ep) if ep else 'not reached':>11s} | {err:.3f} | {max_logit:5.1f} | {bind:.2f}")
-    for label, *_ in supports:
-        base, shift = table[label, "C51(0)"], table[label, "shift B=5"]
-        if base and shift:
-            print(f"  speed-up of the budgeted trace over C51(0), {label}: {base / shift:.2f}x")
-    assert table["tight [0,1], K=51", "C51(0)"] is not None    # the baseline itself solves the chain
-    print("  " + json.dumps({f"{k[0]} / {k[1]}": v for k, v in table.items()}))
-
-
-# ============================================================ (b) C51 auxiliary head
-
-
-def _strip_aux(agent_state):
-    """The stream_q state inside a stream_q_c51aux state: the same torso and scalar head."""
-    cut = lambda tree: dict(tree, heads=tree["heads"][:1])
-    opt = agent_state["q_opt"]
-    opt = opt._replace(z=cut(opt.z), **{f: cut(getattr(opt, f)) for f in ("m", "inner", "outer") if isinstance(getattr(opt, f), dict)})
-    return {k: v for k, v in dict(agent_state, q=cut(agent_state["q"]), q_opt=opt).items() if k != "q_aux_opt"}
-
-
-AUX = dict(PLAIN, n_atoms=7, v_min=-2.0, v_max=2.0, gamma=0.9, lamda=0.8, epsilon_start=0.3, epsilon_end=0.3)
-
-
-@pytest.mark.parametrize("mode,optimizer,kwargs", [
-    ("separate", "streaming_v3", {"lr": 3e-3}), ("separate", "obgd", {"lr": 1.0}), ("separate", "fsd", {"lr": 1e-3}),
-    ("extra", "streaming_v3", {"lr": 3e-3}), ("extra", "obgd", {"lr": 1.0})])
-@pytest.mark.parametrize("act_first", [True, False])
-def test_aux_weight_zero_is_stream_q_exactly(mode, optimizer, kwargs, act_first):
-    cfg = dict(AUX, optimizer=optimizer, optimizer_kwargs=kwargs, act_first=act_first)
-    aux = make_agent("stream_q_c51aux", dict(cfg, aux_weight=0.0, aux_mode=mode), SPEC)
-    ref = make_agent("stream_q", cfg, SPEC)
-    st = aux.init(jax.random.PRNGKey(0))
-    ref_st = ref.init(jax.random.PRNGKey(0))                                # an independent stream_q init
-    _assert_trees_equal(_strip_aux(st)["q"], ref_st["q"])                   # same torso and scalar head
-    stream = _stream(60, seed=2)
-    new, _ = _run(aux, stream, st)
-    old, _ = _run(ref, stream, ref_st)
-    _assert_trees_equal(_strip_aux(new)["q"], old["q"])                     # bit for bit
-    _assert_trees_equal(_strip_aux(new)["q_opt"].z, old["q_opt"].z)
-    _assert_trees_equal(new["q"]["heads"][1], st["q"]["heads"][1])          # the auxiliary head never moved
-
-
-@pytest.mark.parametrize("init", ["sparse_2026", "sparse_2024", "dense"])
-def test_aux_head_does_not_change_the_scalar_networks_init(init):
-    """The sparsity budget of sparse_2026 is shared over all layers of an agent; the
-    auxiliary head must not take part in the scalar network's share."""
-    cfg = dict(AUX, init=init, hidden=[32, 32])
-    aux = make_agent("stream_q_c51aux", cfg, SPEC).init(jax.random.PRNGKey(3))
-    ref = make_agent("stream_q", cfg, SPEC).init(jax.random.PRNGKey(3))
-    _assert_trees_equal(_strip_aux(aux)["q"], ref["q"])
-
-
-def test_aux_mode_extra_rejects_an_inner_scale():
-    """Under fsd the INNER scale is zero on the auxiliary head, which would freeze it."""
-    with pytest.raises(ValueError, match="aux_mode 'extra'"):
-        make_agent("stream_q_c51aux", dict(AUX, aux_mode="extra", optimizer="fsd"), SPEC)
-    make_agent("stream_q_c51aux", dict(AUX, aux_mode="separate", optimizer="fsd"), SPEC)
-
-
-@pytest.mark.parametrize("mode", ["separate", "extra"])
-def test_aux_gradient_does_not_enter_the_trace(mode):
-    gl = 0.9 * 0.8
-    cfg = dict(AUX, optimizer="sgd", optimizer_kwargs={"lr": 0.05}, act_first=False, trace_cut="none", aux_mode=mode,
-               aux_optimizer_kwargs={"lr": 1e-2, "momentum": 0.9})
-    ag = make_agent("stream_q_c51aux", cfg, SPEC)
+def test_tanh_signal_is_in_value_units_and_bounded_by_the_range():
+    lo, hi = -1.0, 3.0
+    cfg = dict(PLAIN, value_link="tanh", v_min=lo, v_max=hi, optimizer="sgd", optimizer_kwargs={"lr": 0.05}, gamma=0.9, lamda=0.0)
+    ag = make_agent("stream_q", cfg, SPEC)
     st = ag.init(jax.random.PRNGKey(0))
-    start = st
-    z = tmap(jnp.zeros_like, st["q"])
-    for i, (s, a, r, s2, term) in enumerate(_stream(25, seed=5, p_term=0.0)):
-        g = jax.grad(lambda p: ag.q_raw(p, s)[a])(st["q"])       # the scalar head's gradient at this step's parameters
-        z = tmap(lambda z, g: gl * z + g, z, g)
-        st, _, info = ag.update(st, s, a, r, s2, term, False, jax.random.PRNGKey(i))
-        for x, y in zip(leaves(st["q_opt"].z), leaves(z), strict=True):   # the trace is exactly Σ (γλ)^k ∇q: nothing else
-            np.testing.assert_allclose(x, y, rtol=1e-4, atol=1e-6)
-    assert all(float(jnp.abs(x).sum()) == 0.0 for x in leaves(st["q_opt"].z["heads"][1]))
-    # the auxiliary task did train its head and the shared torso
-    assert float(jnp.abs(st["q"]["heads"][1]["w"] - start["q"]["heads"][1]["w"]).max()) > 1e-4
-    ref = make_agent("stream_q_c51aux", dict(cfg, aux_weight=0.0), SPEC)
-    off, _ = _run(ref, _stream(25, seed=5, p_term=0.0), start)
-    assert float(jnp.abs(st["q"]["torso"][0]["w"] - off["q"]["torso"][0]["w"]).max()) > 1e-5
-    assert np.isfinite(float(info["aux_loss"]))
-    if mode == "separate":   # the second operator keeps no trace either: λ is forced to 0
-        s, a, r, s2, term = _stream(26, seed=5, p_term=0.0)[-1]
-        prev = st
-        st, _, _ = ag.update(st, s, a, r, s2, term, False, jax.random.PRNGKey(0))
-        _, g_aux = ag.aux_loss(prev["q"], type("T", (), {"s": s, "a": a, "r": r, "s2": s2, "cont": 1.0}), None)
-        for x, y in zip(leaves(st["q_aux_opt"].z), leaves(g_aux), strict=True):
-            np.testing.assert_allclose(x, y, rtol=1e-5, atol=1e-7)
+    s2 = jnp.array([0.4, 0.1, -0.2, 0.3])
+    for r in (0.4, 50.0, -50.0):
+        y = jnp.clip(r + 0.9 * jnp.max(ag.q(st["q"], s2)), lo, hi)
+        v = ag.q(st["q"], S1)[A1]
+        g = jax.grad(lambda p: ag.q_raw(p, S1)[A1])(st["q"])
+        st2, _, info = ag.update(st, S1, A1, r, s2, False, False, jax.random.PRNGKey(1))
+        np.testing.assert_allclose(info["abs_td"], abs(y - v), rtol=1e-5)
+        for x, p, gg in zip(leaves(st2["q"]), leaves(st["q"]), leaves(g), strict=True):   # θ + α (y - v) ∇f, no link derivative
+            np.testing.assert_allclose(x, p + 0.05 * (y - v) * gg, rtol=1e-5, atol=1e-7)
+    stream = _stream(200, seed=3, r_scale=30.0)   # targets far outside the range
+    st, infos = _run(make_agent("stream_q", dict(cfg, lamda=0.8), SPEC), stream)
+    sig = np.array([float(i["abs_td"]) for i in infos])
+    assert np.all(np.isfinite(sig)) and sig.max() <= hi - lo + 1e-5
+    assert all(bool(jnp.all(jnp.isfinite(x))) for x in leaves(st["q"]))
 
 
-def test_aux_target_uses_the_scalar_heads_greedy_action():
-    ag = make_agent("stream_q_c51aux", dict(AUX, optimizer="sgd", act_first=False), SPEC)
-    st = ag.init(jax.random.PRNGKey(0))
-    s, s2 = jnp.array([0.1, -0.3, 0.5, 0.2]), jnp.array([0.4, 0.1, -0.2, 0.3])
-    tr = type("T", (), {"s": s, "a": 1, "r": 0.3, "s2": s2, "cont": 1.0})
-    loss, _ = ag.aux_loss(st["q"], tr, None)
-    a_star = int(jnp.argmax(ag.q(st["q"], s2)))
-    m = c51_project(jax.nn.softmax(ag.aux_logits(st["q"], s2)[a_star]), 0.3, 0.9, ag.atoms, -2.0, 2.0)
-    np.testing.assert_allclose(loss, -jnp.sum(m * jax.nn.log_softmax(ag.aux_logits(st["q"], s)[1])), rtol=1e-5)
+@pytest.mark.parametrize("backup", ["max", "expected"])
+def test_tanh_link_with_a_huge_range_is_stream_q(backup):
+    """h → ∞: the signal, the value and the gradient are the identity link's on every step,
+    and so are the parameters after a traced ObGD run (up to float rounding)."""
+    base = dict(OBGD, lamda=0.8, backup=backup, epsilon_start=0.3, epsilon_end=0.3)
+    stream = _stream(60, seed=1)
+    lin = make_agent("stream_q", base, SPEC)
+    big = make_agent("stream_q", dict(base, value_link="tanh", v_min=-1e6, v_max=1e6), SPEC)
+    st_l, info_l = _run(lin, stream)
+    st_b, info_b = _run(big, stream)
+    np.testing.assert_allclose([float(i["abs_td"]) for i in info_b], [float(i["abs_td"]) for i in info_l], rtol=1e-3, atol=1e-4)
+    for x, e in zip(leaves(st_b["q"]), leaves(st_l["q"]), strict=True):
+        np.testing.assert_allclose(x, e, rtol=1e-3, atol=1e-4)
+    for x, e in zip(leaves(st_b["q_opt"].z), leaves(st_l["q_opt"].z), strict=True):
+        np.testing.assert_allclose(x, e, rtol=1e-3, atol=1e-4)
 
 
 # ============================================================ presets
 
 
-@pytest.mark.parametrize("method", ["logistic_q_lambda", "stream_q_c51aux", "shift_c51_lambda"])
+def _preset(name):
+    from pathlib import Path
+
+    cfg = yaml.safe_load((Path(__file__).resolve().parents[1] / "configs" / "methods" / f"{name}.yaml").read_text())
+    cfg.pop("source")
+    return cfg
+
+
+def test_presets_differ_from_stream_q_2024_only_in_the_stated_keys():
+    """The comparisons are only as clean as the presets: each is stream_q_2024 plus the keys
+    it is about, so that a difference in return cannot come from anything else."""
+    base = _preset("stream_q_2024")
+    for name, link in [("logistic_q_lambda", "logistic"), ("tanh_q_lambda", "tanh")]:
+        cfg = _preset(name)
+        assert {k: cfg["common"].pop(k) for k in ("value_link", "v_min", "v_max")} == {"value_link": link, "v_min": -10.0, "v_max": 10.0}
+        assert cfg == base, name
+    k8 = _preset("stream_q_2024_kappa8")
+    assert k8["common"]["optimizer_kwargs"] == {"lr": 1.0, "glob": {"kappa": 8.0}}
+    k8["common"]["optimizer_kwargs"] = base["common"]["optimizer_kwargs"]
+    assert k8 == base
+
+
+@pytest.mark.parametrize("method", ["logistic_q_lambda", "tanh_q_lambda", "stream_q_2024_kappa8"])
 def test_preset_short_run_is_finite(method, tmp_path):
-    """A short CPU run of each new preset through the real runner (the GPU smoke test
-    covers the other suites): it finishes, nothing is non-finite, diagnostics are logged."""
+    """A short CPU run of each preset through the real runner (the GPU smoke test covers the
+    other suites): it finishes, nothing is non-finite, diagnostics are logged."""
+    import json
+
     import pandas as pd
 
     from usrl.runner import run
@@ -561,6 +317,5 @@ def test_preset_short_run_is_finite(method, tmp_path):
     assert np.all(np.isfinite(diag.to_numpy(dtype=float)))
     if method == "logistic_q_lambda":
         assert diag["abs_td"].max() <= 1.0 and diag["value"].abs().max() <= 10.0
-    if method == "shift_c51_lambda":
-        print(f"shift_c51_lambda on CartPole, 400 steps: clip binding rate {diag['shift_bind'].mean():.2f}, "
-              f"mean trace decay factor {diag['shift_decay'].mean():.3f}")
+    if method == "tanh_q_lambda":
+        assert diag["abs_td"].max() <= 20.0 and diag["value"].abs().max() <= 10.0

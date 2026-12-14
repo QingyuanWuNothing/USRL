@@ -1,0 +1,50 @@
+# Unit-slope bounded link: Stream Q(lambda) 2024 with  v = c + h * tanh(f / h),
+# c = (v_max + v_min)/2, h = (v_max - v_min)/2.  NEW, UNVALIDATED, AND A CONTROL: it is
+# expected to tie stream_q_2024, not to beat it.
+#     trace on grad f;  signal delta = y - v in value units, y projected onto [v_min, v_max];
+#     ObGD unchanged (lr 1, kappa 2).
+# One step moves the value by (1 - ((v - c)/h)^2) times the stream_q_2024 step: equal at the
+# centre, smaller only near the edges, and exactly stream_q_2024 as h -> infinity.  It is the
+# logistic link of logistic_q_lambda re-parameterized to unit slope, so it separates "the value
+# is bounded" from "the step is four times smaller".  Compare with stream_q_2024 on the same
+# seeds.  To separate edge saturation from the link, widen the range:
+#     --set agent.v_min=-20.0 --set agent.v_max=20.0
+agent: stream_q
+source: "new, unvalidated control (bounded-link critic); recipe of stream_q_2024"
+common:
+  value_link: tanh
+  v_min: -10.0
+  v_max: 10.0
+  act_first: false        # a' chosen after the update (2024 order)
+  trace_cut: after
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: obgd
+  optimizer_kwargs: {lr: 1.0, glob: {kappa: 2.0}}
+  init: sparse_2024
+  sparsity: 0.9
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  reward_scaling: "2024"
+  bootstrap_on_truncation: false   # 2024 scripts pass done = terminated or truncated
+suites:
+  classic:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    env: {max_episode_steps: 10000}
+    total_steps: 500000
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128], exploration_fraction: 0.2}
+    total_steps: 5000000
+  atari:
+    # Atari scripts pass done = terminated; observations normalized per frame before stacking
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 10000000
+  bsuite:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000

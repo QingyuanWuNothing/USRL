@@ -214,17 +214,17 @@ Rows use the exact preset names accepted by `usrl-run --method`. ✔ means the p
 | `sac` | × | × | × | ✔ | ✔ | × | × | × | ✔ |
 | `sac1` | × | × | × | ✔ | ✔ | × | × | × | ✔ |
 | `sdac` | × | × | × | ✔ | ✔ | × | × | × | ✔ |
-| `shift_c51_lambda` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_ac_2024` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `stream_ac_2026` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `stream_c51_adam` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_dqn_adam` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
-| `stream_q_c51aux` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_q_2024` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `stream_q_2024_kappa8` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_q_2026` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_rac_2026` | × | × | × | ✔ | ✔ | × | × | × | ✔ |
 | `stream_sarsa_2024` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `stream_sarsa_2026` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `tanh_q_lambda` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 
 ### Methods (`configs/methods/`)
 
@@ -262,16 +262,17 @@ each preset's header comment.
 
 Suite blocks marked "not in the paper" use generic, untuned settings.
 
-New methods that are **not from a paper and not validated** (update rules unit-tested in
-`tests/test_bounded_link.py`, short runs only, no training curves). They ask whether
-streaming C51 works because its loss is bounded or because it is categorical; see
-`docs/unified_framework.md`, "New and unvalidated: bounded-link critics".
+Presets that are **not from a paper and not validated** (update rules unit-tested in
+`tests/test_bounded_link.py`). They are what remains of the "bounded-link critic" idea after
+its 30-seed screen (1 positive and 10 negative intervals in 21 comparisons for the three original arms); two of the three
+arms were removed. None is a candidate method: one is a diagnostic and two are controls. See
+`docs/unified_framework.md`, "Bounded-link critics: what the screen showed".
 
 | Preset | Algorithm | Status |
 |---|---|--- |
-| `logistic_q_lambda` | **Logistic TD(λ)**: Stream Q(λ) 2024 with the value read through v = v_min + (v_max − v_min)·sigmoid(f) (`value_link: logistic`); the signal is the 2-atom cross-entropy's, in [−1, 1] without clipping, and traces are kept | an ordinary canonical-link TD, not claimed as new; the preset is untuned |
-| `stream_q_c51aux` | **Stream Q(λ) + C51 auxiliary head**: the scalar head acts and is traced; a one-step C51 head on the same torso is trained untraced by a second Adam operator | new combination, untuned |
-| `shift_c51_lambda` | **Budgeted shift-trace C51(λ)**: streaming C51 plus one eligibility trace that shifts the mean of past predictions (`shift_clip` c_s, `shift_budget` B, `lamda`); `shift_clip: 0` is `stream_c51_adam` exactly | new, untuned, known weaknesses: the implied target is not a distribution, and on a tabular chain its speed-up over C51(0) falls from 25× to 4–5× once the support is wider than the return range, where logistic TD(λ) is faster still |
+| `logistic_q_lambda` | **Logistic TD(λ)**: Stream Q(λ) 2024 with the value read through v = v_min + (v_max − v_min)·sigmoid(f) (`value_link: logistic`); the signal is the 2-atom cross-entropy's, in [−1, 1] without clipping, and traces are kept | **diagnostic.** Lost to `stream_q_2024` on Asterix, Breakout and Freeway. Under ObGD its value step is p(1−p) ≤ 1/4 of the linear step for every range, so it is to first order `stream_q_2024` with κ ≥ 8 (derived and unit-tested; confirmed only by CPU pilots) |
+| `stream_q_2024_kappa8` | `stream_q_2024` with ObGD κ = 8 | **control** for `logistic_q_lambda` (matched step size); predicted to agree with it |
+| `tanh_q_lambda` | Stream Q(λ) 2024 with v = c + h·tanh(f/h) (`value_link: tanh`), signal δ = y − v in value units: the same link at the baseline's step size; `stream_q_2024` exactly as the range grows | **control**, new, unvalidated; expected to tie `stream_q_2024`, not to beat it |
 
 A suite in a preset may set per-task values under `envs: {<env_id>: {agent: ...}}`
 (used by `avg` and `s2ac`).
@@ -298,7 +299,6 @@ usrl/
     actor_critic.py    stream_ac                   state-value critic, likelihood-ratio actor
     q_actor_critic.py  stream_rac, avg, s2ac       action-value critic, reparameterized actor
     gradient_td.py     stream_qrc, stream_arc      critics with a gradient-TD correction (helper net h)
-    bounded_link.py    stream_q_c51aux, shift_c51  new, unvalidated: C51 auxiliary head; shift-trace C51(λ)
     baselines.py       dqn, sac, ppo, random       reference agents outside the framework
   nets.py          MLP / MinAtar CNN / Atari CNN, parameter-free LayerNorm, sparse and orthogonal inits
   normalizers.py   observation normalization and reward scaling (2024, 2026, gymnasium variants)
@@ -321,8 +321,7 @@ of the framework's choices:
 | `q_lambda_classic`, `q_learning` | `stream_q` | operator `sgd`, no normalization, dense init |
 | `intentional_q`, `aq_lambda`, `q_lambda_fsd` | `stream_q` | operator `intentional` / `aq_lambda` / `fsd` |
 | `stream_dqn_adam` | `stream_q` | operator `adam` with `error: clip` (= Smooth-L1), no trace |
-| `logistic_q_lambda` | `stream_q` | `value_link: logistic`, `v_min`, `v_max` |
-| `stream_q_c51aux`, `shift_c51_lambda` | `stream_q_c51aux`, `shift_c51` | `n_atoms`, `v_min`, `v_max`; `aux_mode` / `shift_clip`, `shift_budget` |
+| `logistic_q_lambda`, `tanh_q_lambda` | `stream_q` | `value_link: logistic` / `tanh`, `v_min`, `v_max` |
 | `diff_stream_*`, `popart_stream_*` | `stream_q` / `stream_ac` | `reward_center_eta` / `popart_beta` |
 | `stream_ac_*`, `iac`, `ac_lambda_classic`, `intentional_ac`, `ac_lambda_fsd` | `stream_ac` | operators; `entropy: trace/ema` |
 | `stream_rac_2026`, `avg`, `s2ac`, `sdac` | `stream_rac`, `avg`, `s2ac` | policy parameterization, operators |

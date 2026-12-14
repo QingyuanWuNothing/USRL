@@ -8,7 +8,9 @@ One TD error for every value-based estimator::
 * value maps      ``reward_center_eta > 0``: differential TD (μ = a learned bias b);
                   ``popart_beta > 0``: PopArt (σ, μ from running target statistics).
 * value link      ``value_link: logistic``: Q = v_min + (v_max - v_min)·sigmoid(f), a
-                  bounded (non-affine) map whose matching loss gives a bounded signal.
+                  bounded (non-affine) map whose matching loss gives a bounded signal;
+                  ``value_link: tanh``: the same map with unit slope at the centre and the
+                  signal in value units (the step-matched control).
 * ``td_error``    computes δ, the prediction and its gradient under the active map.
 
 To try a new Bellman operator, register a backup; to try a new target normalization,
@@ -129,23 +131,47 @@ def popart_step(agent, state, params, opt_state, y_raw):
     return params, opt_state, state, y_n
 
 
-# ---------------------------------------------------------------- logistic link
-# Canonical-link TD (an ordinary GLM device, not a new method).  The net outputs f; the
-# value is v = v_min + R·p with p = sigmoid(f), R = v_max - v_min.  With the target
-# y = r + γ c B[v](s′) projected onto [v_min, v_max] and m = (y - v_min)/R, the matching
-# loss is the 2-atom cross-entropy  L = -m log p - (1-m) log(1-p),  and
+# ---------------------------------------------------------------- bounded value links
+# ``value_link: logistic`` -- canonical-link TD (an ordinary GLM device, not a new method).
+# The net outputs f; the value is v = v_min + R·p with p = sigmoid(f), R = v_max - v_min.
+# With the target y = r + γ c B[v](s′) projected onto [v_min, v_max] and m = (y - v_min)/R,
+# the matching loss is the 2-atom cross-entropy  L = -m log p - (1-m) log(1-p),  and
 #     -∇L = (m - p) ∇f = ((y - v)/R) ∇f.
 # So the signal is δ/R, in [-1, 1] without clipping, and the trace follows ∇f (the link's
 # derivative cancels).  In expectation the signal is (E[y] - v)/R: the fixed point is E[y].
+#
+# Step identity (why this link is slow under an overshoot bound).  One step moves f by
+# α·(δ/R)·<z, ∇f> and the value by dv/df = R·p(1-p) times that:  Δv = p(1-p)·α·δ·<z, ∇f>.
+# R cancels.  Under ObGD with the bound active, α = 1/(κ·‖z‖₁) does not see the signal's
+# scale (|δ/R| ≤ 1), so the logistic step is the linear TD(λ) step times p(1-p) ≤ 1/4:
+# to first order it is the identity-link agent with κ multiplied by 1/(p(1-p)) ≥ 4, for
+# every (v_min, v_max).  Bounding the signal this way buys nothing ObGD did not already
+# give, and costs a factor of four or more in step size.
+#
+# ``value_link: tanh`` -- the step-matched control for that identity.  Same family,
+# re-parameterized to unit slope:  v = c + h·tanh(f/h),  c = (v_max + v_min)/2,
+# h = (v_max - v_min)/2  (= the logistic link applied to 4f/R), with the signal left in
+# value units,  δ = y - v  (|δ| ≤ 2h after the projection of y).  The trace still follows
+# ∇f, so one step moves the value by (1 - ((v-c)/h)²)·α·δ·<z, ∇f>: the identity-link step
+# at the centre, shrinking only towards the edges, and exactly the identity link as h → ∞.
+# In terms of losses: it is the 2-atom cross-entropy gradient taken with respect to f for
+# the re-parameterized logit 4f/R, multiplied by the constant R²/4 = h².
+
+LINKS = ("logistic", "tanh")
+
+
+def link_kind(agent):
+    """None, "logistic" or "tanh"."""
+    kind = agent.cfg.get("value_link")
+    if kind in (None, "identity"):
+        return None
+    if kind not in LINKS:
+        raise ValueError(f"unknown value_link {kind!r}; available: 'logistic', 'tanh'")
+    return kind
 
 
 def link_enabled(agent) -> bool:
-    kind = agent.cfg.get("value_link")
-    if kind in (None, "identity"):
-        return False
-    if kind != "logistic":
-        raise ValueError(f"unknown value_link {kind!r}; available: 'logistic'")
-    return True
+    return link_kind(agent) is not None
 
 
 def link_range(agent):
@@ -153,8 +179,12 @@ def link_range(agent):
 
 
 def link_value(agent, f):
-    """The value read through the link: v_min + (v_max - v_min)·sigmoid(f)."""
+    """The value read through the link: v_min + (v_max - v_min)·sigmoid(f)  (logistic), or
+    c + h·tanh(f/h) with c the midpoint and h the half-width  (tanh)."""
     lo, hi = link_range(agent)
+    if link_kind(agent) == "tanh":
+        c, h = 0.5 * (hi + lo), 0.5 * (hi - lo)
+        return c + h * jnp.tanh(f / h)
     return lo + (hi - lo) * jax.nn.sigmoid(f)
 
 
@@ -185,16 +215,19 @@ def td_error(agent, state, name, tr, predict, bootstrap):
 
     Under ``value_link: logistic`` the contract differs: ``predict`` is the pre-link output
     f(s,a), ``bootstrap`` is already in value units (the agent applies the link before the
-    backup), and the returned δ is the canonical signal (y - v)/(v_max - v_min)."""
+    backup), and the returned δ is the canonical signal (y - v)/(v_max - v_min).  Under
+    ``value_link: tanh`` it is the same except that δ = y - v, in value units."""
     params = state[name]
     if link_enabled(agent):
         lo, hi = link_range(agent)
         f, grad = jax.value_and_grad(predict)(params)
-        p = jax.nn.sigmoid(f)
+        v = link_value(agent, f)
         y = tr.r + agent.gamma * tr.cont * jax.lax.stop_gradient(bootstrap(params))
         if agent.cfg.get("value_link_project", True):   # the 2-atom C51 projection of the target
             y = jnp.clip(y, lo, hi)
-        return state, (y - lo) / (hi - lo) - p, lo + (hi - lo) * p, grad
+        if link_kind(agent) == "tanh":   # unit-slope link: the signal stays in value units
+            return state, y - v, v, grad
+        return state, (y - lo) / (hi - lo) - jax.nn.sigmoid(f), v, grad
     if popart_enabled(agent):
         boot = unnormalize(agent, state, jax.lax.stop_gradient(bootstrap(params)))
         y_raw = tr.r + agent.gamma * tr.cont * boot

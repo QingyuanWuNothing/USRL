@@ -1,0 +1,41 @@
+# Stream Q(lambda) 2024 with ObGD kappa = 8 instead of 2.  CONTROL PRESET, not a method and
+# not from the paper: the step-size-matched control for logistic_q_lambda, whose step at the
+# centre of its range is a quarter of stream_q_2024's (see that preset's header).  Everything
+# else is stream_q_2024.  Prediction: it agrees with logistic_q_lambda and loses to
+# stream_q_2024 on the tasks where logistic_q_lambda did.
+agent: stream_q
+source: "control: stream_q_2024 with optimizer_kwargs.glob.kappa = 8"
+common:
+  act_first: false        # a' chosen after the update (2024 order)
+  trace_cut: after
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: obgd
+  optimizer_kwargs: {lr: 1.0, glob: {kappa: 8.0}}
+  init: sparse_2024
+  sparsity: 0.9
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  reward_scaling: "2024"
+  bootstrap_on_truncation: false   # 2024 scripts pass done = terminated or truncated
+suites:
+  classic:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    env: {max_episode_steps: 10000}
+    total_steps: 500000
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128], exploration_fraction: 0.2}
+    total_steps: 5000000
+  atari:
+    # Atari scripts pass done = terminated; observations normalized per frame before stacking
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 10000000
+  bsuite:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [32, 32], time_feature: true, exploration_fraction: 0.05}
+    total_steps: 500000

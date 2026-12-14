@@ -121,14 +121,13 @@ class Signal(NamedTuple):
 
 
 class Term(NamedTuple):
-    """One estimator's update: ``operator.update(grad, delta, reset, rho, extra, past)``."""
+    """One estimator's update: ``operator.update(grad, delta, reset, rho, extra)``."""
 
     grad: Any
     delta: Any
     reset: Any = False
     rho: Any = 1.0
     extra: Any = None
-    past: Any = None   # None, or κ: the signal multiplies the old trace only, which then decays by κ
 
 
 class Agent:
@@ -143,7 +142,7 @@ class Agent:
       ``optimizer_kwargs``; ``<name>_optimizer`` / ``<name>_optimizer_kwargs`` set them
       for one estimator (``pi``, ``v``, ``q``).  ``gamma`` and ``lamda`` are filled in.
     * ``reward_center_eta`` / ``popart_beta``: value map (see core/signals.py).
-    * ``value_link: logistic`` with ``v_min`` / ``v_max``: bounded link (``stream_q`` only).
+    * ``value_link: logistic | tanh`` with ``v_min`` / ``v_max``: bounded link (``stream_q`` only).
 
     Preprocessing config keys (all optional):
 
@@ -278,7 +277,7 @@ class Agent:
         for name, t in terms.items():
             # A static, per-estimator XLA fusion boundary inside the compiled update.
             grad = jax.lax.optimization_barrier(t.grad) if name == self.gradient_barrier else t.grad
-            params, opt, i = self.ops[name].update(state[name + "_opt"], state[name], grad, t.delta, t.reset, t.rho, t.extra, t.past)
+            params, opt, i = self.ops[name].update(state[name + "_opt"], state[name], grad, t.delta, t.reset, t.rho, t.extra)
             state = dict(state, **{name: params, name + "_opt": opt})
             info[name + "_step_size"], info[name + "_trace_l1"] = i["step_size"], i["trace_l1"]
         return state, info

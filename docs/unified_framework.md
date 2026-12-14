@@ -41,19 +41,62 @@ Section 2.7 maps the framework onto the code.
 | **S2AC / SDAC** (`s2ac`, `sdac`) | Streaming methods use different architectures from batch SAC/TD3, so batch-trained agents cannot be fine-tuned on a stream. | Streaming SAC and TD3 whose networks are compatible with batch checkpoints. | Q critic with ObGD + traces; actor with Adam and no trace; S2AC: entropy coefficient α₀/σ_r tied to the reward scale; SDAC: noise on the target action (removing it fails). |
 | **Stream-RAC** (`stream_rac_2026`) | Stream AC's likelihood-ratio actor is high-variance in continuous control. | Soft-Q critic with traces and a pathwise actor inside the Stream-X recipe. | Critic: StreamingOptimizer with trace; actor: same optimizer, no trace; the target's sampled action is executed next. |
 
-### New and unvalidated: bounded-link critics
+### Bounded-link critics: what the screen showed
 
-These three presets are **not from a paper and have no training curves**. They exist to test one
-question: does streaming C51 work because its loss is bounded, or because the critic is categorical?
-`tests/test_bounded_link.py` checks the update rules and *measures* the weaknesses listed here.
+**Status: negative result. Nothing here is a candidate method, and everything below marked
+"pilot" is unvalidated.** The idea asked whether streaming C51 works because its loss is bounded
+or because the critic is categorical, and proposed three arms. All three were screened on 30 seeds
+× 81,920 steps (three classic-control tasks, five MinAtar games; one pair per arm was missing):
 
-| Preset | What it is | Status and known weaknesses |
-|---|---|---|
-| `logistic_q_lambda` (`stream_q` with `value_link: logistic`) | Logistic TD(λ): v = v_min + (v_max − v_min)·sigmoid(f); the trace follows ∇f; the signal is (y − v)/(v_max − v_min) with y projected onto the support. This is the exact gradient of a 2-atom C51 cross-entropy, so the signal is in [−1, 1] without clipping, traces are kept, and the tabular fixed point is E[y]. | **An ordinary canonical-link (GLM) TD; not claimed as new.** Only the preset is new. Returns outside [v_min, v_max] saturate, as for C51. The bound on the signal needs the projection of y (without it the signal exceeds 1; this corrects the original statement of the idea). |
-| `stream_q_c51aux` (`stream_q_c51aux`) | Stream Q(λ) whose scalar head acts and is traced, plus a one-step C51 head on the same torso trained by an untraced cross-entropy (target at the scalar head's greedy action). | New combination, unvalidated. The auxiliary gradient is applied by a second operator (Adam, λ = 0) on the same parameters, because the `extra` slot would bypass ObGD's bound and enter the outer statistic of the traced step. Costs a second set of optimizer statistics. |
-| `shift_c51_lambda` (`shift_c51`) | Budgeted shift-trace C51(λ): the one-step cross-entropy at the current state plus one trace that shifts the mean of past predictions: u = ψ·ργλ·z − ∇L, z ← ργλ(1 − \|ψ\|/(B·D))·z + ∇Σ_k (S m)_k l_k, ψ = clip(δ_mean, ±c_s·D), D the atom spacing. `lamda: 0` or `shift_clip: 0` is `stream_c51` exactly; the total shift credited to one visit is ≤ γλ·B·D (tested). | New method, unvalidated, **with known weaknesses** (numbers from the tests: tabular 20-state chain, one seed, deterministic). (1) The implied target m + E·(S m) is not a distribution: its minimum entry reaches −γλB/2 for a one-hot m, and 1079 of 1200 visits in the chain runs had a negative entry. (2) The speed-up over C51(0) depends on the support: 24.7× (1383 → 56 episodes) when the reward sits on the top atom of [0, 1], but 3.6× to 5.3× for supports wider than the return range, with larger logits (max 46.8 against 12.9). (3) On the same chain logistic TD(0.8) needs 20 to 65 episodes for every support tried (same nominal step size, which is not an equivalent one), so on this toy the shift trace is not better than the scalar arm. (4) For a target between atoms, S m is not the derivative of the projection (only its mean response agrees). (5) With the preset's 200 atoms the clip binds in a 400-step CartPole run on 99% of steps, so the traced signal is sign(δ) there. (6) Adam's momentum on a traced update is untested. |
+| Arm (preset at the time) | Baseline | Positive / negative 95% intervals | Fate |
+|---|---|---|---|
+| Logistic TD(λ) (`logistic_q_lambda`) | `stream_q_2024` | 0 / 3 of 7 (Asterix −0.15, Breakout −1.58, Freeway −12.54) | kept as a **diagnostic**, with a matched control |
+| Stream Q(λ) + untraced C51 auxiliary head (`stream_q_c51aux`) | `stream_q_2026` | 0 / 5 of 7, at 1.37× the time | **removed** (agent, preset, tests) |
+| Budgeted shift-trace C51(λ) (`shift_c51_lambda`) | `stream_c51_adam` | 1 / 2 of 7 (Asterix +0.05; Acrobot and MountainCar much worse), at 1.11× the time | **removed** (agent, preset, tests, and the operator's past-only trace form) |
 
-All three expose `v_min`, `v_max` (and `n_atoms`); the shift trace also `shift_clip` (c_s) and `shift_budget` (B).
+What changed afterwards, and why:
+
+1. **The logistic link is a step-size change, not a bounded-signal method.** With
+   v = v_min + R·p, p = sigmoid(f), R = v_max − v_min, the canonical signal is δ/R and the trace
+   follows ∇f. One step moves f by α·(δ/R)·⟨z, ∇f⟩ and the value by R·p(1−p) times that:
+   Δv = p(1−p)·α·δ·⟨z, ∇f⟩. R cancels. ObGD's α = 1/(κ·max(|δ|, 1)·‖z‖₁) does not see the scale
+   of a signal below 1, so with the bound active (it is, on nearly every step of these presets) the
+   logistic step is the linear step times p(1−p) ≤ 1/4. **To first order `logistic_q_lambda` is
+   `stream_q_2024` with κ ≥ 8, for every (v_min, v_max)**; choosing the range from the returns
+   would not help. The one-step identity is tested
+   (`test_logistic_step_under_obgd_is_the_linear_step_times_p_one_minus_p`). That it explains the
+   screen rests on CPU pilots only (same horizon and metric as the screen, few seeds):
+   Breakout, 8 paired seeds: `stream_q_2024` 5.52, logistic 3.61, `stream_q_2024` with κ = 8 3.64,
+   logistic with range [−40, 40] 3.67 (5 seeds); Freeway, 4 seeds: 10.5, 3.7 and 5.2 for the first
+   three. `stream_q_2024_kappa8` is the matched control preset for this claim.
+2. **`tanh_q_lambda` is the same link at the baseline's step size.** `value_link: tanh` reads
+   v = c + h·tanh(f/h) (c the midpoint, h the half-width; this is the logistic link applied to
+   4f/R) and keeps the signal in value units, δ = y − v with y projected onto the range. The
+   value step is (1 − ((v − c)/h)²) times the `stream_q_2024` step and the agent is
+   `stream_q_2024` exactly as h → ∞ (both tested). It is a **control**: it asks whether bounding
+   the value does anything once the step is matched. Expected answer: no (pilots: Breakout 5.24
+   against 5.52, 8 paired seeds, difference −0.28 with standard error 0.34; Freeway 10.3 against
+   10.5, 4 seeds). It is not the gradient of a unit-scale loss: it is the 2-atom cross-entropy
+   gradient for the logit 4f/R multiplied by h².
+3. **The auxiliary head hurt in proportion to its strength.** After the initialisation confound
+   found in review was fixed (the head no longer changed the scalar network's sparse init, and
+   weight 0 reproduced `stream_q_2026` exactly), the loss remained. Pilot, Acrobot, 10 seeds:
+   `stream_q_2026` −139; auxiliary Adam learning rate 4.6e-7 / 4.6e-6 / 4.6e-5 (the preset) /
+   4.6e-4 gave −133 / −130 / −333 / −881. No dose helped. Only one task and one short horizon
+   were piloted; a representation benefit at millions of steps is untested.
+4. **The shift trace was dropped without further experiments.** Its baseline barely learns on
+   classic control at this horizon (CartPole 9.4), its single positive interval is one of 21
+   uncorrected ones, both arms are far below scalar Stream Q(λ) on Breakout (about 2 against 5.3),
+   and its own unit tests had already measured that the clip binds on 99% of steps (the traced
+   signal is a sign) and that the implied target is not a distribution.
+5. **Still true, and only a note:** the 2-atom case is the one categorical critic whose update is a
+   scalar error times ∇f, so eligibility traces apply to it exactly.
+
+A side observation for every comparison against `stream_q_2024` at this horizon (pilot, Breakout,
+8 paired seeds): κ = 0.5 scored 5.91 against 5.52 for κ = 2 (difference +0.39, standard error
+0.30). A candidate that changes the effective step should be compared with a step-matched baseline.
+
+The removed arms are in the branch history (commit `9d46da4`).
 
 ### Which component each method proposes
 
@@ -139,6 +182,9 @@ which way to move.
   | AVG | σ_δ (applied to δ) | 0 |
   | none (classic, DQN1) | 1 | 0 |
 
+- **Bounded value link** (`value_link: logistic | tanh`, `stream_q` only): the one non-affine map,
+  Q = v_min + (v_max − v_min)·sigmoid(f) or Q = c + h·tanh(f/h), with the trace on ∇f. Kept as a
+  diagnostic and a control, not as a method; see "Bounded-link critics" in Part 1.
 - **Continuation c** carries the boundary rule (termination, truncation, life loss).
 - **Error transform Ψ**: identity, clip, adaptive clip, normalize. A Huber loss is a clip of δ.
 
@@ -164,11 +210,6 @@ Every optimizer in the repo is one row:
 | AQ(λ) | 1 | λ | – | √EMA(g²), decay γλ | α |
 | FSD | α/√EMA(g²) | λ | – | 1 | 1 |
 | Adam (DQN, C51, AVG, actors) | 1 | λ = 0 | β₁ | √EMA(u²) | α |
-
-The shift trace (`shift_c51`) needs one more form of step 2 and 3, selected per step by a factor κ
-(`Term.past`; `None` for every other method): the signal multiplies the *old* trace only,
-u = Ψ(δ)·ργλ·z + untraced terms, and the old trace is stored decayed, z ← κ·ργλ·z + g̃ (an
-error-dependent λ). The current state is then covered by the untraced term alone.
 
 The table shows the design space directly: three sources for the per-weight statistic (g, u, none),
 two placements (inside or outside the trace), three kinds of global factor (constant, overshoot bound,
@@ -231,9 +272,7 @@ A new method is one of three things:
 `Agent.update` in `core/agent.py` is the single template that runs these in order for
 every streaming method. Five agent classes fill in the hooks: `stream_q` (+ `stream_c51`),
 `stream_ac`, the Q-critic family (`stream_rac`, `avg`, `s2ac`), and the gradient-TD
-critics (`stream_qrc`, `stream_arc`). The unvalidated bounded-link critics
-(`agents/bounded_link.py`: `stream_q_c51aux`, `shift_c51`) subclass `stream_q` and
-`stream_c51`; the logistic link is a branch of `td_error`.
+critics (`stream_qrc`, `stream_arc`).
 
 What sits outside, and why:
 - **Gradient-TD critics** use the template but replace the critic's operator step: the
