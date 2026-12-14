@@ -9,8 +9,8 @@ One TD error for every value-based estimator::
                   ``popart_beta > 0``: PopArt (σ, μ from running target statistics).
 * ``td_error``    computes δ, the prediction and its gradient under the active map.
 * ``TDFunctions`` the same δ as functions of the parameters: re-evaluation after an
-                  update and the forward-mode linearization (core/overshoot.py, the
-                  implicit GLOBAL stages).
+                  update and the residual that the overshoot diagnostic linearizes
+                  (core/overshoot.py).
 
 To try a new Bellman operator, register a backup; to try a new target normalization,
 add a branch to ``td_error``.
@@ -168,9 +168,9 @@ class TDFunctions:
 
     * ``delta(params, state)``  δ with the same target definition as ``td_error``
       (bootstrap from ``params``; ``state`` supplies the differential bias).
-    * ``lin(params, tangent)``  <tangent, ∇f(s,a) − γ·c·∇B[f](s′)> by one forward-mode
-      JVP at ``params``: minus the directional derivative of δ, differentiating through
-      the bootstrap target as well.
+    * ``residual(params)``      h = f(s,a) − γ·c·B[f](s′), differentiated through the
+      bootstrap target as well; its forward-mode derivative along a tangent is
+      <tangent, ∇f(s,a) − γ·c·∇B[f](s′)>, minus the directional derivative of δ.
 
     Not defined under PopArt (the target statistics move with every step)."""
 
@@ -182,6 +182,3 @@ class TDFunctions:
 
     def delta(self, params, state):
         return self.tr.r - self.residual(params) + center_offset(self.agent, state, self.tr.cont)
-
-    def lin(self, params, tangent):
-        return jax.jvp(self.residual, (params,), (tangent,))[1]

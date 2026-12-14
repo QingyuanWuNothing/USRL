@@ -11,7 +11,8 @@
 #   * does the first-order xi (one JVP) track the realized xi clearly better than ObGD's
 #     ‖z‖₁ bound, Intentional's sqrt(σ̄<z,z⊘D>) and the state-only k_s, at each width?
 #   * how often is realized xi outside [0, 1)?  If under 1% of steps, overshoot is not the
-#     binding problem for these methods and the implicit stages have nothing to fix.
+#     binding problem for these methods (the two step-size arms built on the opposite
+#     assumption were removed after the first screen: docs/unified_framework.md §2.8).
 #   * how often is κ < 0, and κ > k_s?
 # The hidden layer after the MinAtar CNN is the width that is swept.
 name: overshoot_widths

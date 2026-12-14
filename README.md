@@ -198,10 +198,9 @@ Rows use the exact preset names accepted by `usrl-run --method`. ✔ means the p
 | `diff_stream_q` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `dqn1` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `iac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
-| `implicit_q_lambda_jvp` (experimental, refuted on toys) | ✔ | ✔ | × | × | × | × | × | × | × |
-| `implicit_q_lambda_state` (experimental, refuted on toys) | ✔ | ✔ | × | × | × | × | × | × | × |
 | `intentional_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `intentional_q` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `intentional_q_eta06` (control: `intentional_q` at η = 0.6, not a method) | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `popart_stream_ac` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `popart_stream_q` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `ppo1` | ✔ | × | × | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
@@ -299,7 +298,7 @@ tests/             components vs. NumPy ports of the official code; agent semant
                    `pytest -m smoke` runs every preset on every suite it supports
 ```
 
-30 of the 35 presets are configurations of five agent classes; a preset reads as a list
+29 of the 34 presets are configurations of five agent classes; a preset reads as a list
 of the framework's choices:
 
 | Preset | Agent | What distinguishes it in the YAML |
@@ -308,7 +307,7 @@ of the framework's choices:
 | `stream_sarsa_*` | `stream_q` | `backup: sampled` |
 | `q_lambda_classic`, `q_learning` | `stream_q` | operator `sgd`, no normalization, dense init |
 | `intentional_q`, `aq_lambda`, `q_lambda_fsd` | `stream_q` | operator `intentional` / `aq_lambda` / `fsd` |
-| `implicit_q_lambda_state` / `_jvp` (experimental) | `stream_q` | `intentional_q` with GLOBAL stage `implicit_state` / `implicit_jvp` |
+| `intentional_q_eta06` (control) | `stream_q` | `intentional_q` with `optimizer_kwargs.glob.eta: 0.6` instead of 0.25 |
 | `stream_dqn_adam` | `stream_q` | operator `adam` with `error: clip` (= Smooth-L1), no trace |
 | `diff_stream_*`, `popart_stream_*` | `stream_q` / `stream_ac` | `reward_center_eta` / `popart_beta` |
 | `stream_ac_*`, `iac`, `ac_lambda_classic`, `intentional_ac`, `ac_lambda_fsd` | `stream_ac` | operators; `entropy: trace/ema` |
@@ -436,12 +435,22 @@ and the limits (max backups, PopArt, cost) are in `docs/unified_framework.md` §
 `usrl/core/overshoot.py`. `sweeps/overshoot_widths.yaml` and
 `sweeps/overshoot_widths_control.yaml` describe the planned width study (not yet run).
 
-**Experimental, refuted on toy problems, unvalidated on deep nets:** the GLOBAL stages
-`implicit_state` and `implicit_jvp` (presets `implicit_q_lambda_state`,
-`implicit_q_lambda_jvp`) shrink the step with a state-only contraction estimate and a
-JVP-measured one. With eligibility traces their state-only floor does not stabilise even
-linear TD(λ) (a test documents a diverging case), and the floor that does is published
-implicit TD(λ). They are in the repo so the claim can be re-tested, not as methods to use.
+The analysis also prints `eta_equiv` (the Intentional target fraction the applied step
+corresponds to on average), ObGD's bound over the realized overshoot, and a blow-up
+count from the always-logged `abs_td` and `value` columns; `--split-step N` reports the
+intervals before and after step N separately.
+
+**What changed after the first H100 screen (unvalidated).** This work first shipped two
+step-size rules next to the diagnostic (presets `implicit_q_lambda_state` and
+`implicit_q_lambda_jvp`). Both are removed. On the screen they beat `intentional_q` on
+Acrobot and Breakout and lost on Asterix and Seaquest, and the two were indistinguishable.
+The diagnostic showed that they took the step Intentional takes at η of about 0.6, that
+the measured contraction entered the step on only a few percent of steps, and, in CPU
+pilots, that the state-only rule let value estimates grow by orders of magnitude on
+MinAtar. No step-size rule is added in their place. `intentional_q_eta06` is a control,
+not a method: `intentional_q` with η = 0.6, to test how much of the screen's pattern a
+change of η alone reproduces. Details and the predictions for the next screen are in
+`docs/unified_framework.md` §2.8.
 
 ## Fidelity to the official implementation
 

@@ -118,7 +118,5 @@ class StreamAC(Agent):
             ema = tmap(lambda m, g: self.entropy_beta * m + (1.0 - self.entropy_beta) * g, state["ent_ema"], g_ent)
             state = dict(state, ent_ema=ema)
             extra = tmap(lambda m: self.entropy_coeff * m, ema)
-        # the TD linearization is evaluated only by the implicit stages; not defined under PopArt
-        lin = None if S.popart_enabled(self) else (lambda v: sig.td.lin(state["v"], v))
-        terms = {"pi": Term(g_pi, delta, sig.reset, 1.0, extra), "v": Term(sig.aux, delta, sig.reset, lin=lin)}
+        terms = {"pi": Term(g_pi, delta, sig.reset, 1.0, extra), "v": Term(sig.aux, delta, sig.reset)}
         return state, terms, {"entropy": ent.astype(jnp.float32)}

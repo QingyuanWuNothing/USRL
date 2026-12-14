@@ -124,16 +124,13 @@ class Signal(NamedTuple):
 
 
 class Term(NamedTuple):
-    """One estimator's update: ``operator.update(grad, delta, reset, rho, extra)``.
-    ``lin`` (optional) is the TD linearization tangent -> scalar at the estimator's
-    current parameters, for the implicit GLOBAL stages."""
+    """One estimator's update: ``operator.update(grad, delta, reset, rho, extra)``."""
 
     grad: Any
     delta: Any
     reset: Any = False
     rho: Any = 1.0
     extra: Any = None
-    lin: Any = None
 
 
 class Agent:
@@ -296,9 +293,7 @@ class Agent:
         for name, t in terms.items():
             # A static, per-estimator XLA fusion boundary inside the compiled update.
             grad = jax.lax.optimization_barrier(t.grad) if name == self.gradient_barrier else t.grad
-            more = {} if t.lin is None else {"lin": t.lin}
-            if name == probe:
-                more["probe"] = True
+            more = {"probe": True} if name == probe else {}
             params, opt, i = self.ops[name].update(state[name + "_opt"], state[name], grad, t.delta, t.reset, t.rho, t.extra, **more)
             state = dict(state, **{name: params, name + "_opt": opt})
             info[name + "_step_size"], info[name + "_trace_l1"] = i["step_size"], i["trace_l1"]

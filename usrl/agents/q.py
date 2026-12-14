@@ -106,9 +106,7 @@ class StreamQ(Agent):
 
     # ---- 2 terms ---------------------------------------------------------------
     def terms(self, state, tr, sig, key):
-        # evaluated only by the implicit stages; not defined under PopArt
-        lin = None if S.popart_enabled(self) else (lambda v: sig.td.lin(state["q"], v))
-        return state, {"q": Term(sig.aux, sig.delta, sig.reset, sig.rho, lin=lin)}, {}
+        return state, {"q": Term(sig.aux, sig.delta, sig.reset, sig.rho)}, {}
 
 
 def c51_project(next_probs, r, discount, atoms, v_min, v_max):

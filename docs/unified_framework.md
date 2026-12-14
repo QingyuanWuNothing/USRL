@@ -224,7 +224,7 @@ Equivalence was checked when the code was restructured: every preset reproduced 
 previous implementation's action sequence on a fixed transition stream (exactly for
 discrete actions, to within 1e-3 for continuous ones).
 
-### 2.8 Overshoot measurement pass, and two refuted step-size arms
+### 2.8 Overshoot measurement pass (and two removed step-size arms)
 
 **The diagnostic (logging only).** `agent.overshoot_diagnostics: true` (off by default;
 `stream_q` and `stream_ac`, any optimizer preset) measures, for the critic's update
@@ -260,7 +260,10 @@ logged side by side:
 | `ov_rate_obgd_violated` | \|xi_jvp\| > xi_obgd: ObGD's assumption ‖∇f(s,a) − γc∇B[f](s′)‖∞ ≤ κ_obgd·max(\|δ\|,1) failed on that step. |
 
 `python -m usrl.analysis.overshoot <results>` prints mean, correlation with xi and RMSE
-per surrogate and the rates; `sweeps/overshoot_widths.yaml` (+ `_control`) is the planned
+per surrogate and the rates, plus `eta_equiv` (mean `xi_int`: the Intentional target
+fraction the applied step corresponds to), ObGD's bound over the realized xi (a lower
+bound, the logged bound is clipped) and a blow-up count from `abs_td` and `value`;
+`--split-step N` reports the intervals before and after step N separately. `sweeps/overshoot_widths.yaml` (+ `_control`) is the planned
 measurement at widths 128/512/2048. Properties checked by the tests: for a linear value
 function xi_jvp equals xi to 1e-10 in float64 under every optimizer preset; for a
 LayerNorm MLP the gap is second order in the step. Limits: with a max backup the
@@ -269,23 +272,79 @@ is then off even for a linear q); the measurement concerns one transition, not o
 states; it is not defined under PopArt; it replays the critic's update, so a step costs
 about twice the critic's update plus three forward-mode passes.
 
-**Two GLOBAL stages that were refuted on toy problems and are unvalidated on deep nets.**
-They exist so that the claim can be re-tested, not as recommended methods
-(`implicit_q_lambda_state.yaml`, `implicit_q_lambda_jvp.yaml`):
+**What changed after the first H100 screen. Everything below is unvalidated: the
+evidence is one 30-seed screen of the removed arms and CPU pilots of 3 to 9 seeds.**
 
-| Stage | Rule (β = lr·α is the applied step) |
+This section first shipped two GLOBAL stages next to the diagnostic. With w = z ⊘ D,
+k_s = max(⟨w,g⟩, ⟨g,Pg⟩) and β = lr·α the applied step:
+
+| Removed stage (preset) | Rule |
 |---|---|
-| `implicit_state` (arm M) | β = lr/(1 + lr·max(k_s, κ)/η) |
-| `implicit_jvp` (arm P) | β = lr/(1 + lr·k_s·r̄/η), then r̄ ← b·r̄ + (1−b)·max(κ/k_s, 1), r̄₀ = 1 |
+| `implicit_state` (`implicit_q_lambda_state`) | β = lr/(1 + lr·max(k_s, κ)/η), η = 0.5, lr = 1 |
+| `implicit_jvp` (`implicit_q_lambda_jvp`) | β = lr/(1 + lr·k_s·r̄/η), r̄ an average of max(κ/k_s, 1) |
 
-κ reaches the stage through the operator's optional `lin` argument (`Term.lin`, built
-from `signals.TDFunctions`). What holds: β ≤ lr; arm M has β·max(k_s, κ) < η, so the
-first-order xi is below η when κ ≥ 0; arm P's β reads s and the history only. What does
-not hold: with a trace, the state-only floor k_s does not stabilise the update. On
-on-policy linear TD(0.8) both arms diverge at lr = 1 and lr = 100 on random MRPs where
-plain TD(λ) converges (`test_known_weakness_state_floor_diverges_on_traced_linear_td`).
-The floor that is stable there is ⟨z, z ⊘ D⟩ (`floor: trace`), which is published
-implicit TD(λ) (Tamar et al. 2014; Kim et al. 2025) and Intentional's quantity, and with
-it κ adds nothing measurable. The bound "the prediction at s moves by at most η·|δ̃|"
-also fails when ⟨w, g⟩ < 0. Momentum presets are excluded (the applied direction is then
-not z ⊘ D), as is PopArt.
+Both presets were `intentional_q` with only the GLOBAL stage replaced. Both stages, both
+presets, the operator's `lin` argument and `Term.lin` are removed; no step-size rule
+replaces them and no existing preset changed. The reasons:
+
+* *The screen* (30 seeds, 81,920 steps, against `intentional_q`): both arms won on
+  Acrobot (+377, +407) and Breakout (+0.4, +0.6) and lost on Asterix (−0.13, −0.18) and
+  Seaquest (−0.08, −0.11); the two were indistinguishable at about 1.2× the time. On the
+  tasks they won, `stream_q_2026` already scores as well (Acrobot −144 against −138 and
+  −108) and is well ahead on Asterix, Seaquest and SpaceInvaders.
+* *The step they took is Intentional's at a larger η.* With lr = 1 the rule is
+  β ≈ η/max(k_s, κ). The diagnostic gives mean `xi_ks` = 0.50 and mean `xi_int`
+  (`eta_equiv`) = 0.63 on Acrobot and 0.57 to 0.58 on Asterix and Seaquest: on average
+  the step of `intentional_q` at η ≈ 0.6, about 2.4 times its preset 0.25.
+* *The measured contraction was almost never used.* κ > k_s on about 4% of Acrobot steps
+  and about 1% of Asterix and Seaquest steps, so κ rarely entered the step.
+* *On Acrobot a change of η alone reproduces the gain* (CPU pilot, 8 seeds, 81,920 steps):
+  `intentional_q` −504 at η = 0.25, −201 at 0.6, −129 at 1.5; the state arm −135.
+  `intentional_q` at 0.25 is bimodal there (seeds near −100 to −250 or near −900).
+* *The state-only floor is not safe, and on MinAtar the arm is not the same thing as a
+  larger η.* k_s ignores the length of the trace along directions g does not see, so the
+  step is not bounded where ⟨z, z ⊘ D⟩ is large and k_s small. On on-policy linear TD(0.8)
+  the rule diverges at lr = 1 and lr = 100 on a random MRP where plain TD(λ) converges and
+  where the trace floor ⟨z, z ⊘ D⟩ (published implicit TD(λ): Tamar et al. 2014; Kim et
+  al. 2025) is stable (`test_state_only_floor_diverges_on_traced_linear_td`, which carries
+  the rule in the test itself). In CPU pilots on Seaquest (20,000 steps) the value
+  estimate of the state arm exceeded 10³, up to 10¹¹, in 6 of 9 seeds; `intentional_q` at
+  η = 0.6 did so in 1 of 9 and at η = 0.25 in 0 of 4. On Asterix: 1 of 3 against 0 of 3.
+  The screen flagged one diverged state-arm seed on Seaquest. Return at 20,000 steps did
+  not separate the two (0.07 to 0.09 against 0.08 to 0.11).
+* *The overshoot columns do not see that failure.* In those runs the rate of xi > 1 was 0
+  and mean xi 0.06 to 0.07. xi concerns the same transition only. The analysis therefore
+  also reports the largest interval mean of |δ| and |value| and counts blown-up seeds.
+
+What the diagnostic measured on existing presets (CPU pilots, 3 to 4 seeds; Acrobot at
+81,920 steps, Seaquest at 20,000 to 30,000):
+
+| Preset | Mean realized xi | Mean first-order xi | ObGD bound / realized | Rate xi > 1 |
+|---|---|---|---|---|
+| `stream_q_2026` | 0.10 (Acrobot), 0.13 (Seaquest) | 0.10, 0.13 | ≥ 40, ≥ 27 | 0.1%, 0.5% |
+| `intentional_q` | 0.05, 0.03 to 0.09 (target 0.25) | | | < 0.01% |
+
+So the first-order prediction is an accurate instrument, the existing bounds are slack,
+and overshoot of the same transition is rare after the first few thousand steps. The
+slack is not headroom that a cap makes usable: in a pilot, `stream_q_2026` at 10 times
+its lr with the step capped so that no step had xi > 1 still collapsed 1 of 3 Seaquest
+seeds, and realized xi does not tell the task where a larger step helps (Acrobot) from
+the one where it hurts (Seaquest). No cap or servo on xi is proposed.
+
+**The control.** `intentional_q_eta06` is `intentional_q` with η = 0.6 and nothing else
+changed (`--set agent.optimizer_kwargs.glob.eta=0.6` does the same). It is a retuned
+baseline, not a method. It separates "the arms were a larger step" from "the arms'
+rule mattered". Predictions for a 30-seed, 81,920-step screen against `intentional_q`,
+each falsifiable:
+
+| Task | Prediction for `intentional_q_eta06` − `intentional_q` | Refuted if |
+|---|---|---|
+| Acrobot | ≥ +200, interval above zero; candidate SD above 100 (some seeds still fail) | difference below +100 |
+| Breakout | +0.2 to +0.8 | interval wholly below zero |
+| Asterix, Seaquest | negative, but smaller than the arms' losses (above −0.13 and −0.08) | at or below the arms' losses: then the blow-ups cost the arms nothing in return; at or above zero on both: then their losses were not a step-size effect |
+| CartPole, MountainCar, Freeway, SpaceInvaders | intervals include zero | |
+
+With the diagnostic on (`--split-step 16384`), `intentional_q_eta06` should show
+`eta_equiv` = 0.60 and no blown-up seed on the classic tasks, and at most a few of 30 on
+Seaquest. None of this makes η = 0.6 a recommended setting: `stream_q_2026` is the
+reference these numbers have to be read against.

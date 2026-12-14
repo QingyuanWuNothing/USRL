@@ -1,10 +1,12 @@
-"""Overshoot measurement pass (core/overshoot.py) and the implicit GLOBAL stages.
+"""Overshoot measurement pass (core/overshoot.py) and the control preset.
 
 The diagnostic is checked against its definition: realized xi = (δ − δ⁺)/δ versus the
 forward-mode prediction, exactly for linear values and to first order for a LayerNorm
-MLP; switching it on must not change training.  The method arms (``implicit_state``,
-``implicit_jvp``) are checked for the algebra they do satisfy, and one test documents
-the known counterexample that refuted them as a stabiliser (traced linear TD)."""
+MLP; switching it on must not change training.  The two step-size arms this file used to
+test (``implicit_state``, ``implicit_jvp``) were removed after the first screen: the
+tests check that they and their plumbing are gone, that ``intentional_q_eta06`` is
+``intentional_q`` with one constant changed, and one test keeps the counterexample that
+is the recorded reason the state-only floor is not safe (traced linear TD)."""
 
 import jax
 import jax.numpy as jnp
@@ -220,113 +222,61 @@ def test_obgd_surrogate_bounds_xi_only_under_its_gradient_assumption(x64):
           f"(max |xi_jvp| / bound = {np.max(large[:, 0] / large[:, 1]):.2f}); 0% with |x| ~ 0.3")
 
 
-# ------------------------------------------------------------------ the method arms
+# ------------------------------------------------------------------ removed arms, control
 
 
-def _random_ctx(rng, outer=True, kappa=None):
-    tree = lambda scale=1.0: {"a": jnp.asarray(rng.normal(size=(3, 4)) * scale), "b": jnp.asarray(rng.normal(size=5) * scale)}
-    g, z = tree(), tree(2.0)
-    diff = tree()   # stands for g − γ·c·∇B[f](s′)
-    lin = (lambda v: sum(jnp.sum(x * y) for x, y in zip(jax.tree_util.tree_leaves(v), jax.tree_util.tree_leaves(diff))))
-    if kappa is not None:
-        lin = lambda v: jnp.asarray(kappa)
-    D = jax.tree_util.tree_map(lambda x: jnp.abs(x) + 0.1, tree()) if outer else None
-    return {"g": g, "z": z, "D": D, "P": None, "lin": lin, "momentum": 0.0, "lr": float(10 ** rng.uniform(-3, 3)),
-            "t": jnp.asarray(1.0), "gl": 0.72}
+def test_implicit_arms_and_their_plumbing_are_removed():
+    """The two step-size arms are gone: no stage, no preset, no ``lin`` argument.  The
+    operator's ``update`` is main's signature plus the logging-only ``probe``."""
+    import inspect
 
-
-@pytest.mark.parametrize("floor", ["state", "trace"])
-def test_arm_m_algebra(x64, floor):
-    """β ≤ lr;  β·max(k, κ) < η;  hence first-order xi = β·κ < η when κ ≥ 0 (and β·κ ≤ 0
-    when κ < 0: no step size repairs that, the stage only refuses to enlarge the step)."""
-    from usrl.core.operator import GLOBAL, _dot_div, tmap
-
-    rng, eta = np.random.default_rng(0), 0.5
-    _, apply = GLOBAL["implicit_state"](eta=eta, floor=floor)
-    seen_neg = seen_pos = 0
-    for i in range(200):
-        ctx = _random_ctx(rng, outer=bool(i % 2))
-        _, alpha = apply((), ctx)
-        beta = ctx["lr"] * float(alpha)
-        w = ctx["z"] if ctx["D"] is None else tmap(lambda z, d: z / d, ctx["z"], ctx["D"])
-        kappa = float(ctx["lin"](w))
-        k = float(state_contraction(ctx)) if floor == "state" else float(_dot_div(ctx["z"], ctx["z"], ctx["D"]))
-        assert k >= 0 and 0 < beta <= ctx["lr"]
-        assert beta * max(k, kappa) < eta
-        if kappa >= 0:
-            seen_pos += 1
-            assert 0 <= beta * kappa < eta
-        else:
-            seen_neg += 1
-            assert beta * kappa < 0
-    assert seen_neg > 20 and seen_pos > 20
-
-
-def test_arm_p_algebra(x64):
-    """β is fixed before this step's κ is seen (so it reads s and the history only);
-    β ≤ lr and β·k_s ≤ η/r̄ ≤ η;  r̄ ≥ 1 is an EMA of max(κ/k_s, 1) started at 1."""
+    from usrl.core.agent import Term
     from usrl.core.operator import GLOBAL
 
-    rng, eta, b = np.random.default_rng(1), 0.5, 0.9
-    init, apply = GLOBAL["implicit_jvp"](eta=eta, b=b)
-    rbar = init({"a": jnp.zeros(3)})
-    assert float(rbar) == 1.0
-    for i in range(200):
-        ctx = _random_ctx(rng, outer=bool(i % 2))
-        k = float(state_contraction(ctx))
-        new_rbar, alpha = apply(rbar, ctx)
-        for other in (-3.0, 0.0, 50.0 * k):   # β does not depend on the sampled next state
-            _, alpha_other = apply(rbar, dict(ctx, lin=lambda v, c=other: jnp.asarray(c)))
-            assert float(alpha_other) == float(alpha)
-        beta = ctx["lr"] * float(alpha)
-        assert 0 < beta <= ctx["lr"] and beta * k * float(rbar) < eta
-        assert float(new_rbar) >= 1.0
-        rbar = new_rbar
-    new_rbar, _ = apply(jnp.asarray(1.0), dict(ctx, lin=lambda v: jnp.asarray(3.0 * k)))
-    assert np.isclose(float(new_rbar), b + (1 - b) * 3.0)
+    assert not {"implicit_state", "implicit_jvp"} & set(GLOBAL)
+    assert Term._fields == ("grad", "delta", "reset", "rho", "extra")
+    assert list(inspect.signature(make_operator().update).parameters) == [
+        "state", "params", "grad", "delta", "reset", "rho", "extra", "probe"]
+    assert not hasattr(S.TDFunctions, "lin")
+    for method in ("implicit_q_lambda_state", "implicit_q_lambda_jvp"):
+        with pytest.raises(Exception):
+            load_preset(method)
 
 
-def test_implicit_stages_need_the_linearization_and_no_momentum():
-    w = {"w": jnp.ones(3)}
-    for kind in ("implicit_state", "implicit_jvp"):
-        op = make_operator(glob=kind)
-        with pytest.raises(ValueError, match="lin="):
-            op.update(op.init(w), w, w, jnp.asarray(1.0))
-        op = make_operator(glob=kind, momentum=0.9)
-        with pytest.raises(ValueError, match="momentum"):
-            op.update(op.init(w), w, w, jnp.asarray(1.0), lin=lambda v: jnp.sum(v["w"]))
+def test_control_preset_is_intentional_q_with_eta_only_changed():
+    """``intentional_q_eta06`` is a retuned baseline: on every suite it resolves to
+    ``intentional_q`` except for the GLOBAL stage's η (0.6 instead of 0.25)."""
+    base, ctrl = load_preset("intentional_q"), load_preset("intentional_q_eta06")
+    assert set(base["suites"]) == set(ctrl["suites"])
+    for suite in base["suites"]:
+        b, c = resolve(base, suite, "x"), resolve(ctrl, suite, "x")
+        assert b["agent"] == c["agent"]
+        assert b["agent_cfg"]["optimizer_kwargs"] == {"glob": {"eta": 0.25}}
+        assert c["agent_cfg"]["optimizer_kwargs"] == {"glob": {"eta": 0.6}}
+        strip = lambda r: {k: v for k, v in r["agent_cfg"].items() if k != "optimizer_kwargs"}
+        assert strip(b) == strip(c)
+        assert {k: v for k, v in b.items() if k not in ("agent_cfg", "source", "method_source")} == \
+               {k: v for k, v in c.items() if k not in ("agent_cfg", "source", "method_source")}
 
 
-def test_eta_one_trace_floor_without_bootstrap_is_implicit_td(x64):
-    """γ = 0 (κ = <z, x>), λ = 0, η = 1, any floor: β = lr/(1 + lr·‖x‖²), the implicit
-    (proximal) step of Tamar et al. 2014 / Kim et al. 2025."""
-    rng = np.random.default_rng(0)
-    x, w = jnp.asarray(rng.normal(size=5)), {"w": jnp.asarray(rng.normal(size=5))}
-    for kind in ("implicit_state", "implicit_jvp"):
-        for floor in ("state", "trace"):
-            op = make_operator(gamma=0.0, lamda=0.0, lr=7.0, glob={"kind": kind, "eta": 1.0, "floor": floor})
-            _, _, info = op.update(op.init(w), w, {"w": x}, jnp.asarray(0.3), lin=lambda v: v["w"] @ x)
-            np.testing.assert_allclose(info["step_size"], 7.0 / (1.0 + 7.0 * float(x @ x)), rtol=1e-6)
-
-
-@pytest.mark.parametrize("method", ["implicit_q_lambda_state", "implicit_q_lambda_jvp"])
-def test_implicit_presets_keep_the_first_order_xi_below_eta(method):
-    """The arms inside stream_q (float32, LayerNorm MLP): step sizes stay finite and below
-    lr, and arm M's first-order xi stays below η on steps with κ ≥ 0."""
+@pytest.mark.parametrize("method,eta", [("intentional_q", 0.25), ("intentional_q_eta06", 0.6)])
+def test_eta_equiv_reads_back_the_intentional_target(method, eta):
+    """The diagnostic's ``ov_xi_int`` (``eta_equiv`` in the analysis) is η·δ̃/δ under an
+    Intentional preset: exactly η on steps where the error clip is inactive, never above."""
     name, cfg = _preset_cfg(method, overshoot_diagnostics=True)
     agent = make_agent(name, dict(cfg, hidden=[32, 32]), SPEC)
-    lr, eta = cfg["optimizer_kwargs"]["lr"], cfg["optimizer_kwargs"]["glob"]["eta"]
-    seen = 0
+    unclipped = 0
     for s in _steps(agent, 60):
-        p = s["probe"]
-        assert 0 < float(p["scale"]) <= lr
-        if method.endswith("state") and float(s["kappa"]) >= 0 and abs(float(s["delta"])) > 1e-6:
-            seen += 1
-            assert float(s["xi_jvp"]) < eta + 1e-5
-    assert seen > 10 or method.endswith("jvp")
+        if abs(float(s["delta"])) <= 1e-6:
+            continue
+        ratio = float(s["probe"]["delta"]) / float(s["delta"])
+        assert 0.0 < ratio <= 1.0 + 1e-6
+        np.testing.assert_allclose(float(s["info"]["ov_xi_int"]), eta * ratio, rtol=2e-4)
+        unclipped += ratio > 1.0 - 1e-6
+    assert unclipped > 10
 
 
-# ---- known weakness -------------------------------------------------------------
+# ---- the recorded reason the state-only floor was dropped ---------------------------
 
 
 def _mrp(seed, n=10, d=4):
@@ -348,45 +298,53 @@ def _td_lambda_fixed_point(P, X, r, gamma, lam):
     return w, (lambda w: float(np.sqrt(mu @ (X @ w - v) ** 2)))
 
 
-def _linear_td(P, X, r, glob, lr, gamma=0.9, lam=0.8, steps=20_000):
-    """On-policy linear TD(λ) through the operator; returns (averaged iterate, max |w|)."""
-    op = make_operator(gamma=gamma, lamda=lam, lr=lr, glob=glob)
+def _linear_td(P, X, r, floor, lr, eta=0.5, gamma=0.9, lam=0.8, steps=20_000):
+    """On-policy linear TD(λ), w ← w + β·δ·z.  ``floor=None``: β = lr.  Otherwise the
+    removed rule, written out here because the repo no longer has it:
+    β = lr/(1 + lr·max(k, κ)/η) with κ = <z, x − γx′> and k = max(<z, x>, <x, x>)
+    (``"state"``, which is ``operator.state_contraction``) or k = <z, z> (``"trace"``).
+    Returns (averaged iterate, max |w|)."""
     Xj, rj, logits = jnp.asarray(X), jnp.asarray(r), jnp.log(jnp.asarray(P))
 
     def step(carry, key):
-        w, st, s, total, peak = carry
+        w, z, s, total, peak = carry
         s2 = jax.random.categorical(key, logits[s])
         x, x2 = Xj[s], Xj[s2]
-        delta = rj[s] + gamma * w["w"] @ x2 - w["w"] @ x
-        w, st, _ = op.update(st, w, {"w": x}, delta, lin=lambda v: v["w"] @ (x - gamma * x2))
-        return (w, st, s2, total + w["w"], jnp.maximum(peak, jnp.max(jnp.abs(w["w"])))), None
+        delta = rj[s] + gamma * w @ x2 - w @ x
+        z = gamma * lam * z + x
+        beta = lr
+        if floor is not None:
+            k = state_contraction({"z": {"w": z}, "g": {"w": x}, "D": None, "P": None}) if floor == "state" else z @ z
+            beta = lr / (1.0 + lr * jnp.maximum(k, z @ (x - gamma * x2)) / eta)
+        w = w + beta * delta * z
+        return (w, z, s2, total + w, jnp.maximum(peak, jnp.max(jnp.abs(w)))), None
 
-    w0 = {"w": jnp.zeros(X.shape[1])}
-    carry = (w0, op.init(w0), 0, w0["w"], jnp.zeros(()))
+    w0 = jnp.zeros(X.shape[1])
+    carry = (w0, w0, 0, w0, jnp.zeros(()))
     (_, _, _, total, peak), _ = jax.jit(lambda c: jax.lax.scan(step, c, jax.random.split(jax.random.PRNGKey(0), steps)))(carry)
     return np.asarray(total) / steps, float(peak)
 
 
-def test_known_weakness_state_floor_diverges_on_traced_linear_td(x64):
-    """DOCUMENTS A KNOWN WEAKNESS (the red team's counterexample), it does not defend the
-    method.  On-policy linear TD(0.8) on a random 10-state MRP (d = 4, γ = 0.9, η = 0.5):
-    plain TD at a small step reaches the TD(λ) fixed point, while both arms with the
-    state-only floor k_s blow up at lr = 100 and at lr = 1.  The floor that is stable is
-    <z, z> (``floor="trace"``), i.e. published implicit TD(λ), and it does not need κ."""
+def test_state_only_floor_diverges_on_traced_linear_td(x64):
+    """THE COUNTEREXAMPLE BEHIND THE REMOVAL.  On-policy linear TD(0.8) on a random
+    10-state MRP (d = 4, γ = 0.9, η = 0.5): plain TD at a small step reaches the TD(λ)
+    fixed point, while the removed rule with the state-only floor k_s blows up at
+    lr = 100 and at lr = 1, although it includes the measured contraction κ.  The floor
+    that is stable is <z, z>, i.e. published implicit TD(λ).  (Replaces the test of the
+    same counterexample that drove the removed GLOBAL stages through the operator.)"""
     P, X, r = _mrp(1)
     w_fp, rmsve = _td_lambda_fixed_point(P, X, r, 0.9, 0.8)
     base = rmsve(w_fp)
     w_td, _ = _linear_td(P, X, r, None, 0.005)
     assert abs(rmsve(w_td) - base) < 0.1 * base
     report = [f"TD(λ) fixed point RMSVE {base:.3f}; plain TD lr=0.005 {rmsve(w_td):.3f}"]
-    for kind in ("implicit_state", "implicit_jvp"):
-        for lr in (100.0, 1.0):
-            w, peak = _linear_td(P, X, r, {"kind": kind, "eta": 0.5}, lr)
-            report.append(f"{kind} floor=state lr={lr:g}: max|w| {peak:.3g}")
-            assert not np.isfinite(peak) or peak > 1e6, (kind, lr, peak)        # diverges
-        w, peak = _linear_td(P, X, r, {"kind": kind, "eta": 0.5, "floor": "trace"}, 100.0)
-        report.append(f"{kind} floor=trace lr=100: RMSVE {rmsve(w):.3f}, max|w| {peak:.3g}")
-        assert np.isfinite(peak) and peak < 100 and rmsve(w) < 2.0 * base       # the published rule is stable
+    for lr in (100.0, 1.0):
+        w, peak = _linear_td(P, X, r, "state", lr)
+        report.append(f"state floor lr={lr:g}: max|w| {peak:.3g}")
+        assert not np.isfinite(peak) or peak > 1e6, (lr, peak)                 # diverges
+    w, peak = _linear_td(P, X, r, "trace", 100.0)
+    report.append(f"trace floor lr=100: RMSVE {rmsve(w):.3f}, max|w| {peak:.3g}")
+    assert np.isfinite(peak) and peak < 100 and rmsve(w) < 2.0 * base          # the published rule is stable
     print("\n" + "\n".join(report))
 
 
@@ -418,7 +376,13 @@ def test_columns_reach_diagnostics_csv_and_runs_are_unchanged(tmp_path):
     for k in O.SURROGATES:
         assert f"mean_{k}" in table.columns and f"rmse_{k}" in table.columns and f"corr_{k}" in table.columns
     assert 0.0 <= table.iloc[0]["rate_kappa_neg"] <= 1.0
-    assert "xi_jvp" in A.format_table(table)
+    text = A.format_table(table)
+    assert "xi_jvp" in text and "eta_equiv" in text and "blow-ups" in text
+    assert table.iloc[0]["phase"] == "all" and table.iloc[0]["seeds_blowup"] == 0
+    assert np.isclose(table.iloc[0]["eta_equiv"], table.iloc[0]["mean_int"])
+    split = A.summarize(A.load(tmp_path), split_step=64)                           # intervals end at 64, 128, 192
+    assert list(split["phase"]) == ["step<=64", "step>64"]
+    assert A.main([str(tmp_path), "--split-step", "64"]) == 0
 
 
 def test_analysis_recovers_known_statistics(tmp_path):
@@ -445,3 +409,38 @@ def test_analysis_recovers_known_statistics(tmp_path):
         assert np.isclose(row[f"mean_{k}"], p[valid].mean(), atol=1e-9)
     assert np.isclose(row["mean_xi"], xi[valid].mean(), atol=1e-9)
     assert np.isclose(row["valid"], valid.mean())
+    assert np.isclose(row["eta_equiv"], pred["int"][valid].mean(), atol=1e-9)
+    assert np.isclose(row["obgd_over_xi"], pred["obgd"][valid].mean() / xi[valid].mean(), atol=1e-9)
+    assert "seeds_blowup" not in row                       # no abs_td / value column in this frame
+
+
+def test_analysis_splits_phases_and_counts_blowups():
+    """``--split-step`` reports the two phases separately, and the blow-up count reads
+    ``abs_td`` / ``value`` (a failure the xi columns do not show): one seed whose value
+    estimate reaches 1e5 while its xi stays small is counted, per phase."""
+    from usrl.analysis import overshoot as A
+
+    rows = []
+    for seed in (0, 1, 2):
+        for i, step in enumerate((100, 200, 300, 400)):
+            row = {k: 0.0 for k in O.COLUMNS}
+            row.update(ov_valid=1.0, ov_d2=1.0, ov_xi=0.3 if step <= 200 else 0.1, ov_xi_int=0.6, ov_xi_obgd=3.0,
+                       ov_rate_xi_gt1=0.02 if step <= 200 else 0.0, abs_td=0.1, value=-2.0)
+            if seed == 1 and step == 300:
+                row.update(abs_td=40.0, value=-1e5)
+            if seed == 2 and step == 400:
+                row.update(abs_td=np.nan)
+            rows.append(dict(row, step=step, seed=seed, method="m", env="e", run="r", hidden="[8]"))
+    frame = pd.DataFrame(rows)
+    whole = A.summarize(frame).iloc[0]
+    assert whole["phase"] == "all" and whole["seeds"] == 3 and whole["seeds_blowup"] == 2
+    assert whole["max_value"] == 1e5 and np.isinf(whole["max_abs_td"])
+    assert np.isclose(whole["eta_equiv"], 0.6) and np.isclose(whole["obgd_over_xi"], 3.0 / 0.2)
+    assert A.summarize(frame, blowup=1e6).iloc[0]["seeds_blowup"] == 1          # only the non-finite seed
+    early, late = (r for _, r in A.summarize(frame, split_step=200).iterrows())
+    assert (early["phase"], late["phase"]) == ("step<=200", "step>200")
+    assert np.isclose(early["mean_xi"], 0.3) and np.isclose(late["mean_xi"], 0.1)
+    assert np.isclose(early["rate_xi_gt1"], 0.02) and late["rate_xi_gt1"] == 0.0
+    assert early["seeds_blowup"] == 0 and late["seeds_blowup"] == 2
+    text = A.format_table(A.summarize(frame, split_step=200))
+    assert "[step<=200]" in text and "seeds above threshold 2/3" in text

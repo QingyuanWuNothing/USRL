@@ -1,0 +1,50 @@
+# CONTROL, NOT A METHOD: Intentional Q(lambda) (intentional_q.yaml) with its target
+# fraction eta raised from 0.25 to 0.6.  A retuned baseline; nothing else differs.
+#
+# Why it exists (docs/unified_framework.md §2.8).  Two step-size rules that this
+# repository screened and then removed ("implicit" arms) took, on average, the step that
+# Intentional takes at eta of about 0.6 (measured: mean ov_xi_int 0.57 to 0.65), and beat
+# intentional_q on Acrobot and Breakout while losing on Asterix and Seaquest.  This preset
+# asks how much of that pattern a change of eta alone reproduces.  Unvalidated: the only
+# evidence so far is CPU pilots of a few seeds.
+#
+# The same thing by override, for any other eta:
+#   usrl-run --method intentional_q --set agent.optimizer_kwargs.glob.eta=0.6 ...
+agent: stream_q
+source: "intentional_q.yaml with eta = 0.6; a control for docs/unified_framework.md §2.8, not a published setting"
+common:
+  act_first: false        # a' chosen after the update (2024 order)
+  trace_cut: after
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: intentional
+  optimizer_kwargs: {glob: {eta: 0.6}}   # the ONLY difference from intentional_q.yaml (0.25)
+  init: sparse_2024
+  sparsity: 0.9
+  layer_norm: true
+  activation: leaky_relu
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  reward_scaling: "2024"
+  reward_reset_on_truncation: false
+  bootstrap_on_truncation: true
+suites:
+  minatar:
+    agent: {arch: minatar_cnn, hidden: [128], exploration_fraction: 0.2, bootstrap_on_truncation: false}
+    total_steps: 5000000
+  atari:
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05}
+    total_steps: 50000000
+  classic:   # not in the paper: generic settings, untuned
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    total_steps: 500000
