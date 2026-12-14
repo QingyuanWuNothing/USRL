@@ -1,3 +1,7 @@
+# STATUS AFTER THE H100 SCREEN: negative at this step size (see docs/unified_framework.md
+# section 2.3.1).  The preset is unchanged and kept as the ablation arm of ac_lambda_bmg
+# (run it with agent.optimizer_kwargs.lr=1.0e-3 to test the dutch trace and dV on top of
+# the retuned step); it is no longer the proposed method.
 # NEW AND UNVALIDATED (research idea "TO-BIT"; no paper, no tuned results).
 # True-online TD(lambda) for AC(lambda), per estimator with gradient g and gl = gamma*lambda:
 #   M   <- max(beta M, |g|, 1e-3 * running mean |g| of the layer);  Pbar = 1/M

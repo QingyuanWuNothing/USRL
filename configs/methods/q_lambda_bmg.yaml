@@ -1,0 +1,64 @@
+# NEW AND UNVALIDATED ("BMG": bounded-max step with an NLMS guard; no paper, no tuned
+# results).  This is the redesign of TO-BIT after its H100 screen (docs/unified_framework.md
+# section 2.3.1): Watkins Q(lambda)-FSD with FSD's RMS step-size statistic replaced by a bounded
+# leaky max and a guard, in FSD's ordinary accumulating trace.  Per estimator, with
+# gradient g and gl = gamma*lambda:
+#   a_l <- 0.999 a_l + 0.001 mean|g_l|                (per layer, bias-corrected)
+#   M   <- max(beta M, |g|, 1e-3 a_l);  Pbar = 1/M     so |Pbar g| <= 1 per weight
+#   n    = lr <g, Pbar g>;  P = Pbar / max(1, n/eta_n) (NLMS guard: first-order change of
+#                                                       the prediction at s <= eta_n |delta|)
+#   z   <- rho gl z + P g;   w += lr delta z           (accumulating trace, as FSD)
+# No dutch trace, no dV correction, no cached f_old (q_lambda_tobit keeps those as
+# the ablation).  The trace cut is FSD's.
+#
+# lr is 1e-3, not FSD's 1e-4: the max statistic makes the update 4-8x smaller in L1 than
+# FSD's at equal lr (logged as *_trace_l1), and at 1e-4 this rule lost to FSD on the short
+# H100 screen.  The step size was chosen from CPU pilots on Acrobot and Breakout, so a
+# comparison with FSD at 1e-4 alone confounds the rule with the retuning.  In the same
+# pilots FSD at lr 2e-4 (Acrobot) and 3e-4 (Breakout) matched this preset, and FSD with
+# the guard alone (q_lambda_fsd_guard) had a flatter lr response on Acrobot.  The only
+# claim under test is a wider usable lr range.  Controls, to run next to this preset:
+#   --method q_lambda_fsd --set agent.optimizer_kwargs.lr=3.0e-4   (and 1.0e-3, 3.0e-3)  retuned baseline
+#   --method q_lambda_fsd_guard --set agent.optimizer_kwargs.lr=1.0e-3 (and 3.0e-3)      guard without the max
+#   --method q_lambda_bmg --set agent.optimizer_kwargs.lr=3.0e-3                        lr range of the candidate
+#   --method q_lambda_bmg --set agent.optimizer_kwargs.inner.guard=none                max scale alone
+#   --method q_lambda_tobit --set agent.optimizer_kwargs.lr=1.0e-3                  dutch trace + dV on top
+# Run each lr as its own job.  Everything else is the FSD preset this is modelled on.
+agent: stream_q
+source: "new method (unvalidated); settings from q_lambda_fsd, lr from CPU pilots"
+common:
+  gamma: 0.99
+  lamda: 0.8
+  act_first: false
+  trace_cut: before       # old trace dropped before an exploratory action's gradient is added
+  optimizer: bmg            # inner: bmax_nlms (beta 0.9999, eta_n 0.5, hard guard); accumulating trace
+  optimizer_kwargs: {lr: 1.0e-3}   # 10x FSD's; chosen from CPU pilots, see the header
+  init: sparse_2024
+  sparsity: 0.9
+  layer_norm: true
+  activation: leaky_relu
+  epsilon_start: 1.0
+  epsilon_end: 0.01
+  exploration_fraction: 0.2    # 1M of 5M steps
+  reward_scaling: "2024"
+  bootstrap_on_truncation: true
+suites:
+  minatar:   # FSD's settings, untuned
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  classic:   # not in the paper: generic settings, untuned
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  atari:   # not in the paper: generic settings, untuned
+    agent: {arch: atari_cnn, hidden: [256], exploration_fraction: 0.05, obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 50000000
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128], exploration_fraction: 0.2}
+    total_steps: 500000

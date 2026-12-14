@@ -190,7 +190,9 @@ Rows use the exact preset names accepted by `usrl-run --method`. ✔ means the p
 | Method preset | Classic | MinAtar | Atari | MuJoCo | DMC | bsuite | Craftax | Navix | Kinetix |
 |---|---|---|---|---|---|---|---|---|---|
 | `ac_lambda_classic` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `ac_lambda_bmg` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `ac_lambda_fsd` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `ac_lambda_fsd_guard` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `ac_lambda_tobit` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `aq_lambda` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `arc_lambda_fsd` | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
@@ -205,7 +207,9 @@ Rows use the exact preset names accepted by `usrl-run --method`. ✔ means the p
 | `popart_stream_q` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `ppo1` | ✔ | × | × | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `q_lambda_classic` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `q_lambda_bmg` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `q_lambda_fsd` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
+| `q_lambda_fsd_guard` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `q_lambda_tobit` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `q_learning` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
 | `qrc_lambda` | ✔ | ✔ | ✔ | × | × | ✔ | ✔ | ✔ | × |
@@ -262,7 +266,9 @@ unit-tested, but there are no tuned hyperparameters and no benchmark results.
 
 | Preset | Algorithm | Status |
 |---|---|---|
-| `q_lambda_tobit`, `ac_lambda_tobit` | **TO-BIT**: true-online TD(λ) for deep nets. Per-weight step 1/leaky-max(\|g\|) with a per-layer floor and an NLMS guard (first-order change of the prediction ≤ `eta_n`·\|δ\|), applied inside a *dutch* trace, plus the true-online correction dV = f_θ(x_t) − f_old on the critic (`tobit` / `tobit_rms` operator presets). All other settings are the FSD presets'. | New, unvalidated. With linear features it equals the online λ-return algorithm (van Seijen et al. 2016) with predictable per-weight steps, and \|z_i\| ≤ α/(1−γλ) always (`tests/test_tobit.py`). For deep nets the dutch factor, the clip of k = ⟨z, g⟩ and dV are heuristics; the clip and the dV cap break the equivalence when they bind, so their bind rates are logged. Step size untuned (FSD's). The expected benefit is a wider stable range of (α, λ), not better returns at a tuned α. |
+| `q_lambda_bmg`, `ac_lambda_bmg` | **BMG** (bounded max + guard): FSD with the RMS step-size statistic replaced by a leaky max of \|g\| with a per-layer floor (so \|P g\| ≤ 1 per weight) and an NLMS guard (first-order change of the prediction ≤ `eta_n`·\|δ\|), in FSD's ordinary accumulating trace; lr 1e-3 (`bmg` operator preset). All other settings are the FSD presets'. | New, unvalidated; the redesign of TO-BIT after its H100 screen ([framework §2.3.1](docs/unified_framework.md)). The lr was chosen from CPU pilots on two of the screen's tasks, and in those pilots FSD at lr 2e-4 to 3e-4 matched it, so it must be compared with FSD at several lr, not only at 1e-4. The claim under test is a wider usable lr range, not a higher return. |
+| `q_lambda_fsd_guard`, `ac_lambda_fsd_guard` | **FSD + guard**: the FSD presets with the NLMS guard added and nothing else changed, lr included (`fsd_guard` operator preset; bit-identical to FSD while the guard does not bind). | New, unvalidated. The control that separates the guard from BMG's max statistic; to be run at lr 1e-4 and, by override, at 1e-3 and 3e-3. |
+| `q_lambda_tobit`, `ac_lambda_tobit` | **TO-BIT** (ablation only): BMG's inner stage at lr 1e-4 inside a *dutch* trace, plus the true-online correction dV = f_θ(x_t) − f_old on the critic (`tobit` / `tobit_rms` operator presets). Presets unchanged since the screen. | Screened negative on the H100 (Q: 2 wins, 4 losses of 8 tasks against `q_lambda_fsd`; AC: 1 win, 4 losses). The losses are attributed to the step size (the max statistic gives a 4–8× smaller update than FSD at equal lr); the dutch trace and dV showed no effect in CPU pilots at either lr. With linear features the rule equals the online λ-return algorithm (van Seijen et al. 2016), which stays unit-tested as an operator option (`tests/test_tobit.py`). No longer proposed as a method. |
 | `diff_stream_q`, `diff_stream_ac` | **Differential Stream Q(λ)/AC(λ)**: reward centering for episodic tasks, learned bias b with terminal uncentered value 0 (`reward_center_eta`, any stream_q/stream_ac preset) | arXiv 2605.04368 (no code) |
 | `popart_stream_q`, `popart_stream_ac` | **PopArt Stream Q(λ)/AC(λ)**: the Differential paper's baseline; PopArt-normalized Q/V head (output-preserving rescale of the head and its trace), no reward scaling, β = 3e-4 inferred (`popart_beta`, any stream_q/stream_ac preset) | arXiv 2605.04368 Sec. 5 (no details; standard PopArt) |
 
@@ -314,6 +320,7 @@ of the framework's choices:
 | `stream_sarsa_*` | `stream_q` | `backup: sampled` |
 | `q_lambda_classic`, `q_learning` | `stream_q` | operator `sgd`, no normalization, dense init |
 | `intentional_q`, `aq_lambda`, `q_lambda_fsd` | `stream_q` | operator `intentional` / `aq_lambda` / `fsd` |
+| `q_lambda_bmg`, `ac_lambda_bmg`, `q_lambda_fsd_guard`, `ac_lambda_fsd_guard` | `stream_q` / `stream_ac` | operator `bmg` / `fsd_guard` (inner stages `bmax_nlms` / `rms_nlms`; ordinary trace) |
 | `q_lambda_tobit`, `ac_lambda_tobit` | `stream_q` / `stream_ac` | operator `tobit` (`trace: dutch`; the agent then caches f_old and passes dV) |
 | `stream_dqn_adam` | `stream_q` | operator `adam` with `error: clip` (= Smooth-L1), no trace |
 | `diff_stream_*`, `popart_stream_*` | `stream_q` / `stream_ac` | `reward_center_eta` / `popart_beta` |
@@ -379,22 +386,35 @@ Use it with `optimizer_kwargs: {glob: {kind: my_bound}}` in any preset, for any 
 A stage can log scalars by writing them into `ctx["diag"]`; they appear in
 `diagnostics.csv` as `<estimator>_<name>`.
 
-The trace itself has one option, `optimizer_kwargs: {trace: dutch}` (inside-placement
-operators only). The planned TO-BIT comparison, {accumulating, dutch + dV} × {RMS, max},
-all with the NLMS guard, is four command lines:
+The guarded inner stages (`bmax_nlms`, `rms_nlms`) take `guard: hard | smooth | none`
+(`none` keeps the scale and still logs the guard's diagnostics; write `none`, since YAML
+reads a bare `off` as false) and log `*_guard_n`, the first-order relative change of the
+prediction n = lr·⟨g, P̄ g⟩, and `*_guard_bind`, the share of steps with n > `eta_n`.
+`*_trace_l1` is logged for every operator and should be reported whenever two operators
+are compared at "the same" lr: the update is lr·δ·z, and at equal lr the trace of `bmg` is
+4–8× smaller in L1 than the trace of `fsd`.
+
+BMG and FSD + guard (new, unvalidated) are the 2×2 {RMS, max} × {guard, none} around
+FSD, to be run at more than one lr, each lr as its own job:
 
 ```bash
-for opt in tobit tobit_rms; do for trace in dutch accumulating; do
-  usrl-run --method q_lambda_tobit --env MinAtar/Breakout-v1 --seeds 0-4 \
-      --set agent.optimizer=$opt --set agent.optimizer_kwargs.trace=$trace
-done; done
+for lr in 1.0e-4 3.0e-4 1.0e-3 3.0e-3; do
+  usrl-run --method q_lambda_fsd       --env MinAtar/Breakout-v1 --seeds 0-4 --set agent.optimizer_kwargs.lr=$lr   # RMS
+  usrl-run --method q_lambda_fsd_guard --env MinAtar/Breakout-v1 --seeds 0-4 --set agent.optimizer_kwargs.lr=$lr   # RMS + guard
+  usrl-run --method q_lambda_bmg       --env MinAtar/Breakout-v1 --seeds 0-4 --set agent.optimizer_kwargs.lr=$lr   # max + guard
+  usrl-run --method q_lambda_bmg       --env MinAtar/Breakout-v1 --seeds 0-4 --set agent.optimizer_kwargs.lr=$lr \
+      --set agent.optimizer_kwargs.inner.guard=none                                                               # max
+done
 ```
 
-`agent.optimizer_kwargs.inner.guard=smooth` selects the guard P̄/(1 + n/η), and
-`agent.dv_correction=false` keeps the dutch trace without dV. The per-step diagnostics are
-`*_guard_bind`, `*_guard_n`, `*_k`, `*_k_lo`, `*_k_hi` (clip of k at 0 and at 1/γλ),
-`*_abs_dv`, `*_dv_bind`, `*_dv_ratio` (\|dV\|/\|δ\|, capped at 1000) and `*_dv_gt_1pct`
-(the share of steps with \|dV\| > 0.01·\|δ\|; above 0.5 means the median ratio exceeds 0.01).
+The trace itself has one option, `optimizer_kwargs: {trace: dutch}` (inside-placement
+operators only), with the true-online correction dV supplied by the agent
+(`agent.dv_correction=false` keeps the dutch trace without dV). It is what
+`q_lambda_tobit` / `ac_lambda_tobit` add on top of `bmg`; after the H100 screen it is an
+ablation, run as `--method q_lambda_tobit --set agent.optimizer_kwargs.lr=1.0e-3`. Its
+diagnostics are `*_k`, `*_k_lo`, `*_k_hi` (clip of k at 0 and at 1/γλ), `*_abs_dv`,
+`*_dv_bind`, `*_dv_ratio` (\|dV\|/\|δ\|, capped at 1000) and `*_dv_gt_1pct` (the share of
+steps with \|dV\| > 0.01·\|δ\|; above 0.5 means the median ratio exceeds 0.01).
 
 **3. A new Bellman operator: one function in `core/signals.py`.**
 

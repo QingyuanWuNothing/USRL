@@ -158,26 +158,30 @@ def _nlms_guard(pbar, ctx, eta_n, guard):
     """Scale the unit-step P̄ by one scalar so that n = lr·<g, P̄ g>, the first-order
     relative change of the prediction at the current input, cannot exceed ``eta_n``.
     ``hard``: P = P̄ / max(1, n/η).  ``smooth``: P = P̄ / (1 + n/η).  n depends on the
-    current input and the past only, never on the next state."""
+    current input and the past only, never on the next state.  ``none``: P = P̄ (an
+    ablation: the guard's diagnostics are logged but the step is not touched)."""
     n = jnp.asarray(ctx["lr"], ctx["t"].dtype) * _dot3(ctx["g"], pbar, ctx["g"])
     if guard == "hard":
         shrink = 1.0 / jnp.maximum(1.0, n / eta_n)
-    else:
+    elif guard == "smooth":
         shrink = 1.0 / (1.0 + n / eta_n)
+    else:   # "none": the scale alone; n and the would-bind rate are still logged
+        shrink = jnp.ones_like(n)
     ctx["diag"].update(guard_bind=(n > eta_n).astype(jnp.float32), guard_n=n.astype(jnp.float32))
     return tmap(lambda p: p * shrink.astype(p.dtype), pbar)
 
 
 def _check_guard(eta_n, guard):
-    if guard not in ("hard", "smooth"):
-        raise ValueError(f"guard must be 'hard' or 'smooth', got {guard!r}")
+    if guard not in ("hard", "smooth", "none"):
+        raise ValueError(f"guard must be 'hard', 'smooth' or 'none', got {guard!r}")
     if not hasattr(eta_n, "aval") and not 0.0 < float(eta_n) <= 1.0:   # a traced per-lane value is not checked
         raise ValueError(f"eta_n must be in (0, 1], got {eta_n!r}")
 
 
 @register(INNER, "rms_nlms")
 def inner_rms_nlms(beta: float = 0.999, eps: float = 1e-8, eta_n: float = 0.5, guard: str = "hard"):
-    """FSD's RMS scale followed by the NLMS guard (the RMS cells of the TO-BIT 2x2)."""
+    """FSD's RMS scale followed by the NLMS guard (``fsd_guard``; the RMS cells of the
+    TO-BIT 2x2)."""
     _check_guard(eta_n, guard)
     init, rms = inner_rms(beta, eps)
 
@@ -191,7 +195,7 @@ def inner_rms_nlms(beta: float = 0.999, eps: float = 1e-8, eta_n: float = 0.5, g
 @register(INNER, "bmax_nlms")
 def inner_bmax_nlms(beta: float = 0.9999, eta_n: float = 0.5, guard: str = "hard", floor: float = 1e-3,
                     floor_beta: float = 0.999):
-    """TO-BIT's bounded step: P̄ = 1/M with M ← max(β·M, |g|, floor·ā), where ā is the
+    """The bounded max step of BMG / TO-BIT: P̄ = 1/M with M ← max(β·M, |g|, floor·ā), where ā is the
     bias-corrected running mean (rate ``floor_beta``) of the layer's mean |g|; then the
     NLMS guard.  The current |g| enters M before P̄ is formed, so |P̄ g| <= 1 for every
     weight, and the guard only shrinks.  P is 0 where M is still 0."""
@@ -471,9 +475,19 @@ PRESETS: dict[str, dict] = {
         "error": [{"kind": "clip", "c": 1.0}],
     },
     "fsd": {"lr": 1e-4, "inner": {"kind": "rms", "beta": 0.999, "eps": 1e-8}},
-    # TO-BIT (new, unvalidated): bounded max step + NLMS guard inside a dutch trace; the
-    # agent adds the true-online correction.  ``tobit_rms`` keeps FSD's RMS statistic.
-    # ``trace="accumulating"`` on either gives the other column of the 2x2.
+    # BMG (new, unvalidated): FSD with the RMS statistic replaced by a bounded leaky max
+    # and an NLMS guard, in FSD's ordinary accumulating trace.  The max statistic gives a
+    # several times smaller update than RMS at equal lr, hence lr 1e-3 (10x FSD's); compare
+    # against FSD at lr 2e-4 .. 3e-4, not only at 1e-4.  ``inner={"guard": "none"}`` is
+    # the max scale alone.
+    "bmg": {"lr": 1e-3, "inner": {"kind": "bmax_nlms", "beta": 0.9999, "eta_n": 0.5, "guard": "hard"}},
+    # FSD + guard (new, unvalidated): FSD exactly, plus the NLMS guard; FSD's own lr, so it
+    # differs from ``fsd`` by the guard alone (bit-identical while the guard does not bind).
+    "fsd_guard": {"lr": 1e-4, "inner": {"kind": "rms_nlms", "beta": 0.999, "eps": 1e-8, "eta_n": 0.5, "guard": "hard"}},
+    # TO-BIT (screened negative at this lr; kept as the ablation of BMG): the same inner
+    # stage inside a dutch trace; the agent adds the true-online correction.  ``tobit_rms``
+    # is ``fsd_guard`` inside a dutch trace.  ``trace="accumulating"`` on ``tobit`` is ``bmg``
+    # at lr 1e-4.
     "tobit": {"lr": 1e-4, "inner": {"kind": "bmax_nlms", "beta": 0.9999, "eta_n": 0.5, "guard": "hard"}, "trace": "dutch"},
     "tobit_rms": {"lr": 1e-4, "inner": {"kind": "rms_nlms", "beta": 0.999, "eps": 1e-8, "eta_n": 0.5, "guard": "hard"},
                   "trace": "dutch"},

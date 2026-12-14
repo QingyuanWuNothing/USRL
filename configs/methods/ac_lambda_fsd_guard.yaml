@@ -1,0 +1,59 @@
+# NEW AND UNVALIDATED ("FSD + guard"; no paper, no tuned results).  AC(lambda)-FSD
+# (ac_lambda_fsd) with one change: the step-size vector is shrunk by one scalar whenever
+# the first-order change of the prediction at the current input would exceed eta_n |delta|:
+#   Pbar = 1/sqrt(m_hat/(1-beta^t) + eps)             (FSD's step-size vector, without lr)
+#   n    = lr <g, Pbar g>;  P = Pbar / max(1, n/eta_n) (NLMS guard, eta_n = 0.5)
+#   z   <- rho gl z + P g;   w += lr delta z           (FSD's trace and update)
+# Every setting, including lr = 1e-4, is ac_lambda_fsd's, so the pair
+# (ac_lambda_fsd_guard, ac_lambda_fsd) isolates the guard; while the guard does not bind
+# the two are bit-identical (tests/test_tobit.py).  In a CPU pilot the guard bound on about
+# 10% of Breakout-MinAtar steps at this lr.  This preset is the control that separates the
+# guard from the max statistic of ac_lambda_bmg; the claim under test is the usable lr
+# range, so also run both with
+#   --set agent.optimizer_kwargs.lr=1.0e-3      (and 3.0e-3; each lr as its own job)
+# next to ac_lambda_fsd at the same lr.  Diagnostics: *_guard_bind, *_guard_n, *_trace_l1.
+agent: stream_ac
+source: "new method (unvalidated); ac_lambda_fsd plus the guard, all settings FSD's"
+common:
+  gamma: 0.99
+  lamda: 0.8
+  optimizer: fsd_guard      # inner: rms_nlms = FSD's RMS scale + NLMS guard (eta_n 0.5, hard)
+  optimizer_kwargs: {lr: 1.0e-4, inner: {beta: 0.999, eps: 1.0e-8}}   # FSD's values, unchanged
+  entropy: ema            # entropy gradient added outside the trace
+  entropy_coeff: 1.0e-4
+  entropy_beta: 0.9
+  init: sparse_2024
+  sparsity: 0.9
+  arch: mlp
+  hidden: [128, 128]
+  reward_scaling: "2024"
+  bootstrap_on_truncation: true
+suites:
+  mujoco:
+    env: {clip_action: true}
+    total_steps: 5000000
+  dmc:   # not in the paper
+    env: {clip_action: true}
+    total_steps: 5000000
+  classic:   # not in the paper: generic settings, untuned
+    agent: {arch: mlp, hidden: [128, 128]}
+    env: {max_episode_steps: 1000}
+    total_steps: 500000
+  minatar:   # not in the paper: generic settings, untuned
+    agent: {arch: minatar_cnn, hidden: [128]}
+    total_steps: 5000000
+  atari:   # not in the paper: generic settings, untuned
+    agent: {arch: atari_cnn, hidden: [256], obs_norm_mode: frame_then_stack, bootstrap_on_truncation: true}
+    total_steps: 50000000
+  bsuite:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  craftax:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  navix:
+    agent: {arch: mlp, hidden: [128, 128]}
+    total_steps: 500000
+  kinetix:
+    env: {clip_action: true}
+    total_steps: 500000

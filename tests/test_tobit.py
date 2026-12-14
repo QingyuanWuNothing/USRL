@@ -1,7 +1,11 @@
 """TO-BIT (true-online TD(λ) with a bounded, NLMS-guarded per-weight step inside a dutch
 trace): the linear exactness claim against a brute-force online λ-return algorithm, the
 per-weight bound, the reductions to existing rules, the agents' f_old bookkeeping, and a
-short run.  The method itself is new and unvalidated; these tests check the mechanism."""
+short run.  After the H100 screen the proposed method is BMG (the same bounded, guarded
+step in an accumulating trace, lr 1e-3; presets ``bmg``, ``q_lambda_bmg``,
+``ac_lambda_bmg``) and the dutch trace and dV are optional operator features: the BMG
+section below tests the redesign, the rest tests those options.  Both are new and
+unvalidated; these tests check the mechanism."""
 
 import json
 
@@ -311,6 +315,8 @@ def test_invalid_combinations_are_rejected():
         make_operator(trace="replacing")
     with pytest.raises(ValueError):
         make_operator(trace="dutch", inner={"kind": "bmax_nlms", "guard": "soft"})
+    with pytest.raises(ValueError):   # YAML reads a bare ``off`` as False; the switch is spelled "none"
+        make_operator(inner={"kind": "bmax_nlms", "guard": False})
     op = make_operator()
     w = {"w": jnp.zeros(2)}
     with pytest.raises(ValueError):
@@ -319,6 +325,145 @@ def test_invalid_combinations_are_rejected():
     with pytest.raises(ValueError):
         make_agent("stream_q", dict(total_steps=100, optimizer="tobit", popart_beta=1e-3, reward_scaling=None, hidden=[8]), spec)
     assert PRESETS["tobit"]["trace"] == "dutch" and PRESETS["tobit"]["inner"]["kind"] == "bmax_nlms"
+
+
+# ---------------------------------------------------------------- BMG (the redesign)
+
+
+def test_bmg_preset_is_tobit_with_an_accumulating_trace_at_ten_times_the_step():
+    """The redesign adds no mechanism: ``bmg`` is ``tobit`` with trace=accumulating, and
+    its only other difference is the default lr (1e-3 against 1e-4).  The screened
+    presets and FSD's are unchanged."""
+    assert PRESETS["bmg"] == {"lr": 1e-3, "inner": {"kind": "bmax_nlms", "beta": 0.9999, "eta_n": 0.5, "guard": "hard"}}
+    assert PRESETS["tobit"] == {"lr": 1e-4, "inner": dict(PRESETS["bmg"]["inner"]), "trace": "dutch"}
+    assert PRESETS["fsd"] == {"lr": 1e-4, "inner": {"kind": "rms", "beta": 0.999, "eps": 1e-8}}
+    assert from_preset("bmg").trace == "accumulating"
+    params, seq = _f32_sequence(11)
+    e = {k: jnp.ones_like(v) for k, v in params.items()}
+    for lr in (1e-3, 0.3):   # 0.3: the guard binds
+        a, ia = _run(from_preset("bmg", gamma=0.99, lamda=0.8, lr=lr), params, seq, e)
+        b, ib = _run(from_preset("tobit", gamma=0.99, lamda=0.8, lr=lr, trace="accumulating"), params, seq, e)
+        assert set(ia) == set(ib) == {"step_size", "trace_l1", "guard_bind", "guard_n"}
+        for x, y in zip(a, b):
+            for k in x:
+                np.testing.assert_array_equal(np.asarray(x[k]), np.asarray(y[k]))
+    default, _ = _run(from_preset("bmg", gamma=0.99, lamda=0.8), params, seq, e)
+    for x, y in zip(default, _run(from_preset("bmg", gamma=0.99, lamda=0.8, lr=1e-3), params, seq, e)[0]):
+        for k in x:
+            np.testing.assert_array_equal(np.asarray(x[k]), np.asarray(y[k]))
+
+
+@pytest.mark.parametrize("guard", ["hard", "smooth", "none"])
+def test_bmg_step_is_bounded_per_weight_and_the_guard_bounds_the_one_step_move(guard):
+    """With ρ = 0 the trace is P ⊙ g, so one update shows the inner stage directly:
+    |P g| <= 1 for every weight (the max statistic contains the current |g|), and the
+    first-order move of the prediction, lr·<g, P g>, is <= eta_n with the hard guard and
+    < eta_n with the smooth one.  ``guard: none`` leaves P̄ alone (the move is the logged
+    n, which exceeds eta_n here) and logs the same diagnostics."""
+    rng = np.random.default_rng(5)
+    params = {"a": jnp.zeros((6, 7), F64), "b": jnp.zeros((9,), F64)}
+    lr, eta = 0.05, 0.5
+    op = from_preset("bmg", gamma=0.99, lamda=0.8, lr=lr, inner={"guard": guard, "eta_n": eta})
+    st, bound, free = op.init(params), 0, 0
+    for t in range(60):
+        scale = [1e-3, 1.0, 50.0][t % 3]   # mixes steps where n is far below and far above eta_n
+        g = {k: jnp.asarray(rng.normal(size=v.shape) * scale * (rng.random(v.shape) < 0.5), F64) for k, v in params.items()}
+        new, st, info = op.update(st, params, g, 1.0, rho=0.0)
+        pg = {k: np.asarray(new[k] - params[k]) / lr for k in params}   # = P ⊙ g since δ = 1, z = P ⊙ g
+        assert all(np.abs(v).max() <= 1.0 + 1e-12 for v in pg.values())
+        move = lr * sum(float(np.sum(np.asarray(g[k]) * pg[k])) for k in params)
+        n = float(info["guard_n"])
+        assert float(info["guard_bind"]) == float(n > eta)
+        if guard == "hard":
+            np.testing.assert_allclose(move, min(n, eta), rtol=1e-6)
+        elif guard == "smooth":
+            np.testing.assert_allclose(move, n / (1.0 + n / eta), rtol=1e-6)
+            assert move < eta
+        else:
+            np.testing.assert_allclose(move, n, rtol=1e-6)
+        bound += n > eta
+        free += n < eta
+    assert bound >= 10 and free >= 10   # both regimes were exercised
+
+
+def test_bmg_saturated_guard_step_does_not_depend_on_lr():
+    """Once n > eta_n on every step, lr·P = eta_n·P̄/<g, P̄ g>: the parameter path is the
+    same for any larger lr.  This is the mechanism behind the claimed flat response at
+    large step sizes (the claim itself is unvalidated)."""
+    params, seq = _f32_sequence(3)
+    params = {k: v.astype(F64) for k, v in params.items()}
+    seq = [({k: v.astype(F64) for k, v in g.items()}, float(d), r, rho) for g, d, r, rho in seq]
+    a, ia = _run(from_preset("bmg", gamma=0.99, lamda=0.8, lr=10.0), params, seq)
+    b, ib = _run(from_preset("bmg", gamma=0.99, lamda=0.8, lr=1000.0), params, seq)
+    assert float(ia["guard_bind"]) == 1.0 and float(ib["guard_bind"]) == 1.0
+    for x, y in zip(a, b):
+        for k in x:
+            np.testing.assert_allclose(np.asarray(x[k]), np.asarray(y[k]), rtol=1e-9, atol=1e-12)
+
+
+def test_bmg_agents_carry_no_true_online_state_and_the_configs_differ_only_as_documented():
+    """q_lambda_bmg / ac_lambda_bmg are the FSD configs with optimizer bmg at lr 1e-3 (and
+    the tobit configs with that optimizer line), so the matched control is one override:
+    agent.optimizer_kwargs.lr on the FSD preset."""
+    from usrl.config import load_preset
+
+    spec = EnvSpec((4,), "discrete", n_actions=2, time_limit=100)
+    for kind, agent in (("q", "stream_q"), ("ac", "stream_ac")):
+        bmg, fsd, old = (load_preset(f"{kind}_lambda_{m}") for m in ("bmg", "fsd", "tobit"))
+        assert bmg["common"]["optimizer"] == "bmg" and bmg["common"]["optimizer_kwargs"] == {"lr": 1e-3}
+        assert fsd["common"]["optimizer"] == "fsd" and fsd["common"]["optimizer_kwargs"]["lr"] == 1e-4
+        assert old["common"]["optimizer"] == "tobit" and old["common"]["optimizer_kwargs"] == {"lr": 1e-4}   # as screened
+        strip = lambda c: {k: v for k, v in c.items() if k not in ("optimizer", "optimizer_kwargs")}
+        assert strip(bmg["common"]) == strip(fsd["common"]) == strip(old["common"])
+        assert bmg["suites"] == old["suites"]
+        for suite in fsd["suites"]:   # every suite FSD defines has the same settings
+            assert bmg["suites"][suite] == fsd["suites"][suite], suite
+        ag = make_agent(agent, dict(total_steps=100, hidden=[8], optimizer="bmg"), spec)
+        st = ag.init(jax.random.PRNGKey(0))
+        assert not ag.true_online and not any(k.endswith("_fold") for k in st)
+        assert all(op.trace == "accumulating" for op in ag.ops.values())
+
+
+def test_fsd_guard_is_fsd_plus_the_guard_and_nothing_else():
+    """``fsd_guard`` keeps every FSD constant including lr.  (a) It is ``tobit_rms`` with an
+    accumulating trace.  (b) At a step where the guard does not bind it is FSD bit for bit;
+    (c) where it binds, the update is FSD's scaled by eta_n/n on that step.  (d) The method
+    configs are the FSD configs with the optimizer name changed."""
+    from usrl.config import load_preset
+
+    assert PRESETS["fsd_guard"]["lr"] == PRESETS["fsd"]["lr"] and "trace" not in PRESETS["fsd_guard"]
+    assert {k: v for k, v in PRESETS["fsd_guard"]["inner"].items() if k in PRESETS["fsd"]["inner"]} == \
+        {**PRESETS["fsd"]["inner"], "kind": "rms_nlms"}
+    params, seq = _f32_sequence(7)
+    e = {k: jnp.ones_like(v) for k, v in params.items()}
+    for lr in (1e-4, 0.3):
+        a, _ = _run(from_preset("fsd_guard", gamma=0.99, lamda=0.8, lr=lr), params, seq, e)
+        b, _ = _run(from_preset("tobit_rms", gamma=0.99, lamda=0.8, lr=lr, trace="accumulating"), params, seq, e)
+        for x, y in zip(a, b):
+            for k in x:
+                np.testing.assert_array_equal(np.asarray(x[k]), np.asarray(y[k]))
+    # (b), (c): single steps from a shared optimizer state, ρ = 0 so the trace is P ⊙ g
+    p64 = {k: v.astype(F64) for k, v in params.items()}
+    seen = {True: 0, False: 0}
+    for lr in (1e-4, 0.3):
+        fsd, grd = from_preset("fsd", gamma=0.99, lamda=0.8, lr=lr), from_preset("fsd_guard", gamma=0.99, lamda=0.8, lr=lr)
+        sf, sg = fsd.init(p64), grd.init(p64)
+        for g, d, _, _ in seq:
+            g = {k: v.astype(F64) for k, v in g.items()}
+            pf, sf, _ = fsd.update(sf, p64, g, float(d), rho=0.0)
+            pg, sg, info = grd.update(sg, p64, g, float(d), rho=0.0)
+            n, bind = float(info["guard_n"]), bool(info["guard_bind"])
+            seen[bind] += 1
+            for k in p64:
+                if bind:
+                    np.testing.assert_allclose(np.asarray(pg[k] - p64[k]), np.asarray(pf[k] - p64[k]) * 0.5 / n, rtol=1e-6, atol=1e-14)   # n is logged in float32
+                else:
+                    np.testing.assert_array_equal(np.asarray(pg[k]), np.asarray(pf[k]))
+    assert seen[True] >= 10 and seen[False] >= 10
+    for kind in ("q", "ac"):
+        grd, fsd = load_preset(f"{kind}_lambda_fsd_guard"), load_preset(f"{kind}_lambda_fsd")
+        assert grd["common"]["optimizer"] == "fsd_guard"
+        assert {**grd["common"], "optimizer": "fsd"} == fsd["common"] and grd["suites"] == fsd["suites"]
 
 
 # ---------------------------------------------------------------- agents
@@ -427,7 +572,13 @@ def test_dv_correction_can_be_switched_off_and_fsd_agents_are_untouched():
     ("q_lambda_tobit", ["agent.optimizer_kwargs.inner.guard=smooth", "agent.optimizer_kwargs.lr=1.0e-2",
                         "agent.optimizer_kwargs.error=[{kind: adaptive_clip}]"]),
     ("ac_lambda_tobit", []),
-], ids=["q", "q-rms-accumulating", "q-smooth-clip-100x", "ac"])
+    ("q_lambda_bmg", []),
+    ("q_lambda_bmg", ["agent.optimizer_kwargs.inner.guard=none", "agent.optimizer_kwargs.lr=3.0e-3"]),
+    ("ac_lambda_bmg", []),
+    ("q_lambda_fsd_guard", ["agent.optimizer_kwargs.lr=1.0e-3"]),
+    ("ac_lambda_fsd_guard", []),
+], ids=["q", "q-rms-accumulating", "q-smooth-clip-100x", "ac", "q-bmg", "q-bmg-noguard", "ac-bmg", "q-fsd-guard-10x",
+        "ac-fsd-guard"])
 def test_short_run_stays_finite_and_logs_the_diagnostics(method, overrides, tmp_path):
     """A few thousand CartPole steps on the CPU: completes, no non-finite state, and the
     bind-rate diagnostics reach diagnostics.csv.  Not a performance claim."""
@@ -442,7 +593,10 @@ def test_short_run_stays_finite_and_logs_the_diagnostics(method, overrides, tmp_
     diag = pd.read_csv(out / "diagnostics.csv")
     critic = "q" if method.startswith("q") else "v"
     cols = [f"{critic}_guard_bind", f"{critic}_guard_n"]
-    if "agent.optimizer_kwargs.trace=accumulating" not in overrides:
+    if "bmg" in method or "fsd_guard" in method:
+        assert not any(c.endswith(("_k", "_k_lo", "_abs_dv", "_dv_ratio")) for c in diag.columns)
+        cols += [f"{critic}_trace_l1"] + (["pi_guard_bind", "pi_trace_l1"] if critic == "v" else [])
+    elif "agent.optimizer_kwargs.trace=accumulating" not in overrides:
         cols += [f"{critic}_{k}" for k in ("k", "k_lo", "k_hi", "abs_dv", "dv_bind", "dv_ratio", "dv_gt_1pct")]
     assert set(cols) <= set(diag.columns)
     assert np.isfinite(diag[cols + ["abs_td", "value"]].to_numpy()).all()
